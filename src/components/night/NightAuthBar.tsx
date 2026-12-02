@@ -104,13 +104,14 @@ export function NightAuthBar({remaining, dailyLimit}: NightAuthBarProps) {
   const limitNum = typeof dailyLimit === 'number' ? dailyLimit : 3;
 
   return (
+    <>
     <div
       style={{
         display: 'flex',
         alignItems: 'center',
         gap: 10,
         fontSize: fz(11.5),
-        marginBottom: 18,
+        marginBottom: remainingNum === 0 ? 10 : 18,
       }}
     >
       {user.photoURL ? (
@@ -197,5 +198,37 @@ export function NightAuthBar({remaining, dailyLimit}: NightAuthBarProps) {
         ⤴
       </button>
     </div>
+    {remainingNum === 0 && <GeminiSkillHint limit={limitNum} />}
+    </>
+  );
+}
+
+/** 今日額度用完時的引導：改用自己的 Gemini 額度（點亮詩意 Gemini 技能） */
+export const GEMINI_SKILL_URL = 'https://cagoooo.github.io/photopoet-skill/';
+
+function GeminiSkillHint({limit}: {limit: number}) {
+  return (
+    <a
+      href={GEMINI_SKILL_URL}
+      target="_blank"
+      rel="noopener noreferrer"
+      style={{
+        display: 'block',
+        marginBottom: 18,
+        padding: '12px 14px',
+        border: `1px solid ${t.gold}`,
+        background: 'rgba(184,154,74,0.10)',
+        color: t.ink,
+        textDecoration: 'none',
+        lineHeight: 1.6,
+      }}
+    >
+      <div style={{fontFamily: t.serif, fontSize: fz(13), color: t.gold}}>
+        今天的 {limit} 首用完了？還想繼續寫 ✦
+      </div>
+      <div style={{fontSize: fz(11), color: t.inkSoft}}>
+        把「點亮詩意」裝進你自己的 Gemini：照片寫詩、早安長輩圖改用你自己的 Gemini 額度，不受網站每天 {limit} 首限制 ↗
+      </div>
+    </a>
   );
 }
