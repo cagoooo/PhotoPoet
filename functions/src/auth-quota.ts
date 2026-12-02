@@ -27,6 +27,8 @@ export interface QuotaResult {
   ok: boolean;
   remaining: number;
   reason?: string;
+  /** 扣次數時的台北日期，退還時用 */
+  day: string;
 }
 
 export interface AuthedUser {
@@ -83,7 +85,18 @@ export async function consumeQuota(user: AuthedUser): Promise<QuotaResult> {
     const currentCount = usage.date === today ? usage.count : 0;
 
     if (currentCount >= DAILY_LIMIT) {
-      return {ok: false, remaining: 0, reason: QUOTA_EXCEEDED_MESSAGE};
+      // 2026-12-03：記錄「用完後又來按」的次數，用來評估每日上限是否太低
+      const blocked: {date: string; count: number} = data?.blocked ?? {date: today, count: 0};
+      tx.set(
+        userRef,
+        {
+          blocked: {date: today, count: (blocked.date === today ? blocked.count : 0) + 1},
+          blockedTotal: FieldValue.increment(1),
+        },
+        {merge: true}
+      );
+      tx.set(dailyStatsRef(today), {date: today, blocked: FieldValue.increment(1)}, {merge: true});
+      return {ok: false, remaining: 0, reason: QUOTA_EXCEEDED_MESSAGE, day: today};
     }
 
     const newCount = currentCount + 1;
@@ -104,8 +117,45 @@ export async function consumeQuota(user: AuthedUser): Promise<QuotaResult> {
       {merge: true}
     );
 
-    return {ok: true, remaining: DAILY_LIMIT - newCount};
+    tx.set(dailyStatsRef(today), {date: today, consumed: FieldValue.increment(1)}, {merge: true});
+
+    return {ok: true, remaining: DAILY_LIMIT - newCount, day: today};
   });
+}
+
+/** 每日統計：stats/daily-YYYY-MM-DD = { consumed, blocked, refunded }（只有後端寫，前端規則預設拒絕） */
+function dailyStatsRef(day: string) {
+  return getFirestore().collection('stats').doc(`daily-${day}`);
+}
+
+/**
+ * AI 產生失敗時退還本次扣掉的次數（2026-12-03）。
+ * 只退「今天」的次數：若失敗剛好跨過午夜，新的一天本來就從 0 開始，不用退。
+ * 回傳退還後的今日剩餘次數；失敗時回傳 null（不影響主流程）。
+ */
+export async function refundQuota(uid: string, chargedDay: string): Promise<number | null> {
+  const db = getFirestore();
+  const userRef = db.collection('users').doc(uid);
+  try {
+    return await db.runTransaction(async (tx: Transaction) => {
+      const snap = await tx.get(userRef);
+      const usage = snap.data()?.usage as {date: string; count: number} | undefined;
+      if (!usage || usage.date !== chargedDay || chargedDay !== todayKey() || usage.count <= 0) {
+        return null;
+      }
+      const newCount = usage.count - 1;
+      tx.set(
+        userRef,
+        {usage: {date: chargedDay, count: newCount}, refundedTotal: FieldValue.increment(1)},
+        {merge: true}
+      );
+      tx.set(dailyStatsRef(chargedDay), {date: chargedDay, refunded: FieldValue.increment(1)}, {merge: true});
+      return DAILY_LIMIT - newCount;
+    });
+  } catch (err) {
+    console.warn('[quota] refund failed', err);
+    return null;
+  }
 }
 
 export async function savePoem(

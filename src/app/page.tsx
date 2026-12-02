@@ -282,11 +282,13 @@ export default function Home() {
         let errorMessage = `生成失敗（HTTP ${response.status}），請稍後再試。`;
         let bodyError: string | undefined;
         let isDailyLimit = false;
+        let wasRefunded = false;
         // 嘗試解析後端 JSON error，拿 message + 用量資訊
         try {
           const errBody = await response.json();
           if (errBody?.error) bodyError = String(errBody.error);
           isDailyLimit = errBody?.code === 'quota/daily-limit';
+          wasRefunded = errBody?.refunded === true;
           if (typeof errBody?.dailyLimit === 'number') setDailyLimit(errBody.dailyLimit);
           if (typeof errBody?.remaining === 'number') setRemaining(errBody.remaining);
         } catch {}
@@ -317,6 +319,7 @@ export default function Home() {
           // 其他錯誤但後端有提供原因 → 顯示後端的 message
           errorMessage = bodyError;
         }
+        if (wasRefunded) errorMessage += '（這次沒有扣你的次數）';
         throw new Error(errorMessage);
       }
       const data = await response.json();

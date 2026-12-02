@@ -19,7 +19,7 @@ import {googleAI} from '@genkit-ai/googleai';
 import {lookup} from 'node:dns/promises';
 import {isIP} from 'node:net';
 import {verifyTurnstile, getClientIp} from './turnstile';
-import {verifyIdToken, consumeQuota, savePoem, DAILY_LIMIT, QUOTA_EXCEEDED_MESSAGE} from './auth-quota';
+import {verifyIdToken, consumeQuota, refundQuota, savePoem, DAILY_LIMIT, QUOTA_EXCEEDED_MESSAGE} from './auth-quota';
 import {notifyAdmin, type AlertCard} from './notify-line';
 import {notifyGoogleChat} from './notify-google-chat';
 
@@ -201,32 +201,7 @@ export const generatePoem = onRequest(
       return;
     }
 
-    // 3️⃣ Per-user daily quota (transactional inc, no race)
-    const quota = await consumeQuota(user);
-    if (!quota.ok) {
-      notifyGoogleChat({
-        status: 'warning',
-        dedupeKey: `quota-blocked-${user.uid}-${todayKeyTaipei()}`,
-        title: '使用者已達產生限制',
-        hero: user.name || user.email || user.uid,
-        fields: [
-          {icon: '👤', label: '使用者', value: user.name || user.email || user.uid},
-          {icon: '⏱️', label: '限制', value: `每人每天 ${DAILY_LIMIT} 首（台北時間午夜重置）`},
-          {icon: '🔢', label: '今日剩餘', value: `${quota.remaining} 次`},
-          {icon: '📌', label: '原因', value: quota.reason || QUOTA_EXCEEDED_MESSAGE},
-        ],
-        progress: {current: DAILY_LIMIT, total: DAILY_LIMIT, label: '今日用量'},
-        footerNote: '已在 Gemini 呼叫前擋下，未消耗 API 額度。',
-      }).catch(() => {});
-      res.status(429).json({
-        error: quota.reason || QUOTA_EXCEEDED_MESSAGE,
-        code: 'quota/daily-limit',
-        remaining: 0,
-        dailyLimit: DAILY_LIMIT,
-      });
-      return;
-    }
-
+    // 2026-12-03：照片格式檢查移到扣次數之前，避免「照片有問題也被扣一次」
     // Frontend currently sends `{ photo }` — accept both shapes.
     const photoDataUri: string | undefined = body.photoDataUri || body.photo;
 
@@ -253,6 +228,33 @@ export const generatePoem = onRequest(
       res.status(400).json({error: '輸入格式不正確'});
       return;
     }
+
+    // 3️⃣ Per-user daily quota (transactional inc, no race)
+    const quota = await consumeQuota(user);
+    if (!quota.ok) {
+      notifyGoogleChat({
+        status: 'warning',
+        dedupeKey: `quota-blocked-${user.uid}-${todayKeyTaipei()}`,
+        title: '使用者已達產生限制',
+        hero: user.name || user.email || user.uid,
+        fields: [
+          {icon: '👤', label: '使用者', value: user.name || user.email || user.uid},
+          {icon: '⏱️', label: '限制', value: `每人每天 ${DAILY_LIMIT} 首（台北時間午夜重置）`},
+          {icon: '🔢', label: '今日剩餘', value: `${quota.remaining} 次`},
+          {icon: '📌', label: '原因', value: quota.reason || QUOTA_EXCEEDED_MESSAGE},
+        ],
+        progress: {current: DAILY_LIMIT, total: DAILY_LIMIT, label: '今日用量'},
+        footerNote: '已在 Gemini 呼叫前擋下，未消耗 API 額度。',
+      }).catch(() => {});
+      res.status(429).json({
+        error: quota.reason || QUOTA_EXCEEDED_MESSAGE,
+        code: 'quota/daily-limit',
+        remaining: 0,
+        dailyLimit: DAILY_LIMIT,
+      });
+      return;
+    }
+
 
     try {
       const ai = getAI();
@@ -321,6 +323,9 @@ export const generatePoem = onRequest(
       });
     } catch (err: any) {
       console.error('[generatePoem] error', err);
+      // 2026-12-03：AI 沒寫出詩就把這次退回，不讓老師白白被扣
+      const refunded = await refundQuota(user.uid, quota.day);
+      const remainingAfter = refunded ?? quota.remaining;
       const errStatus = err?.status === 429 ? 429 : err?.status === 503 ? 503 : 500;
       const errMsg = String(err?.message || err || '生成詩詞失敗');
 
@@ -365,7 +370,7 @@ export const generatePoem = onRequest(
         fields: [
           {icon: '👤', label: '使用者', value: heroNameForErr},
           {icon: '🎨', label: '風格', value: STYLE_DISPLAY[style]},
-          {icon: '🔢', label: '今日剩餘', value: `${quota.remaining} 次`},
+          {icon: '🔢', label: '今日剩餘', value: `${remainingAfter} 次${refunded !== null ? '（已退還本次）' : ''}`},
           {icon: '⚠️', label: '錯誤碼', value: String(errStatus)},
           {icon: '💬', label: '原因', value: errMsg.slice(0, 200)},
         ],
@@ -376,7 +381,7 @@ export const generatePoem = onRequest(
           : '請查 Cloud Functions logs 排查',
       });
 
-      res.status(errStatus).json({error: errMsg});
+      res.status(errStatus).json({error: errMsg, remaining: remainingAfter, dailyLimit: DAILY_LIMIT, refunded: refunded !== null});
     }
   }
 );
