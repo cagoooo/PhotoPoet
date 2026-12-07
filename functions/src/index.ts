@@ -1,7 +1,7 @@
 /**
  * PhotoPoet Cloud Functions (gen2, region asia-east1)
  *
- *   POST /api/generate  → generatePoem  (Gemini via Genkit)
+ *   POST /api/generate  → generatePoem  (Gemini API)
  *   GET  /api/proxy     → proxyImage    (CORS-bypass image fetcher with SSRF guards)
  *
  * Both endpoints are reached through Firebase Hosting rewrites configured in firebase.json.
@@ -14,8 +14,7 @@ import {onSchedule} from 'firebase-functions/v2/scheduler';
 import {defineSecret} from 'firebase-functions/params';
 import {setGlobalOptions} from 'firebase-functions/v2';
 import * as functionsV1 from 'firebase-functions/v1';
-import {genkit, z} from 'genkit';
-import {googleAI} from '@genkit-ai/googleai';
+import {generatePoemWithGemini, isValidPhotoDataUri} from './poem-gemini';
 import {lookup} from 'node:dns/promises';
 import {isIP} from 'node:net';
 import {verifyTurnstile, getClientIp} from './turnstile';
@@ -127,30 +126,6 @@ function isPoemStyle(s: unknown): s is PoemStyle {
   return typeof s === 'string' && (POEM_STYLES as readonly string[]).includes(s);
 }
 
-const PoemInputSchema = z.object({
-  photoDataUri: z
-    .string()
-    .regex(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, '需要 image data URI'),
-  styleInstruction: z.string(),
-  freshSeed: z.string().optional(),
-});
-
-const PoemOutputSchema = z.object({
-  poem: z.string(),
-});
-
-let aiSingleton: ReturnType<typeof genkit> | null = null;
-function getAI() {
-  if (!aiSingleton) {
-    aiSingleton = genkit({
-      plugins: [googleAI({apiKey: GEMINI_KEY.value()})],
-      // 2026-11 改用 2.5-flash-lite：單價約 2.5-flash 的 1/3～1/6
-      model: 'googleai/gemini-2.5-flash-lite',
-    });
-  }
-  return aiSingleton;
-}
-
 export const generatePoem = onRequest(
   {
     secrets: [GEMINI_KEY, TURNSTILE_SECRET, LINE_TOKEN, LINE_ADMIN, GOOGLE_CHAT_WEBHOOK_URL],
@@ -223,8 +198,7 @@ export const generatePoem = onRequest(
       ? `（這是同一張照片的重新詮釋第 ${Math.floor(Math.random() * 9999)} 次嘗試，請以全新角度切入，避免重複先前可能的詩句。）`
       : '';
 
-    const parsed = PoemInputSchema.safeParse({photoDataUri, styleInstruction, freshSeed});
-    if (!parsed.success) {
+    if (!isValidPhotoDataUri(photoDataUri)) {
       res.status(400).json({error: '輸入格式不正確'});
       return;
     }
@@ -257,25 +231,9 @@ export const generatePoem = onRequest(
 
 
     try {
-      const ai = getAI();
-      const prompt = ai.definePrompt({
-        name: 'generatePoemPrompt',
-        input: {schema: PoemInputSchema},
-        output: {schema: PoemOutputSchema},
-        config: {
-          temperature: isRegenerate ? 0.95 : 0.8,
-          topP: 0.95,
-          // 明確關閉思考，避免多付思考字詞費用（日後預設改變也不受影響）
-          thinkingConfig: {thinkingBudget: 0},
-        },
-        prompt:
-          '你是一位細膩的詩人。仔細觀察下面的照片：注意主體、光線、色調、氛圍與可能的情緒。\n\n{{styleInstruction}}\n\n{{#if freshSeed}}{{freshSeed}}\n\n{{/if}}只輸出詩本身，不要加任何解釋或前言。\n\nPhoto: {{media url=photoDataUri}}',
-      });
-
-      const {output} = await prompt({photoDataUri, styleInstruction, freshSeed});
-      if (!output) {
-        throw new Error('AI 模型未能產生有效的輸出。');
-      }
+      const output = await generatePoemWithGemini(
+        {photoDataUri, styleInstruction, freshSeed, isRegenerate}, GEMINI_KEY.value()
+      );
 
       // store history (best-effort — don't fail the request if write fails)
       const publishToWall = body.publishToWall === true;

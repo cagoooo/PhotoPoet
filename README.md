@@ -8,7 +8,7 @@
 
 🌐 **線上版**：https://photopoet-ha364.web.app
 
-**架構**：Next.js 15 (static export) + Firebase Hosting + Cloud Functions (gen2, asia-east1) + Genkit + Cloudflare Turnstile。
+**架構**：Next.js 15（靜態匯出）+ Firebase Hosting + Cloud Functions（gen2，asia-east1）+ Gemini API + Cloudflare Turnstile。
 
 **安全**：
 - Gemini API key 受限只能呼叫 `generativelanguage.googleapis.com`，存於 Firebase Secret Manager

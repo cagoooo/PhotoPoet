@@ -1,11 +1,13 @@
 # PhotoPoet **Pro**（點亮詩意 Pro · 早安長輩圖產生器）使用說明
 
+> 本文件保留早期架構紀錄；自 2026-12-07 起，後端直接呼叫 Gemini API，已移除 Genkit 與相關開發指令。實際設定請以程式及 README 為準。
+
 > 一個用 Gemini 多模態能力，把照片變成繁體中文詩、再合成「長輩圖」的 Web App。
 >
 > 📍 線上版：https://photopoet-ha364.web.app
 > 📦 Source：https://github.com/cagoooo/PhotoPoet
 >
-> **目前架構**：Next.js 15 (static export) → Firebase Hosting；後端 = Cloud Functions gen2 (asia-east1)；AI = Gemini 2.0 Flash via Genkit；防 bot = Cloudflare Turnstile；CI = GitHub Actions push-to-deploy。
+> **目前架構**：Next.js 15 靜態匯出、Firebase Hosting、Cloud Functions、Gemini API 及 Cloudflare Turnstile。
 
 ---
 
