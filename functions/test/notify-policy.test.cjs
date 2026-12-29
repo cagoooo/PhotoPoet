@@ -55,6 +55,65 @@ test('前端錯誤通知過濾：真 bug 必推，使用者取消與網路瞬斷
   assert.equal(shouldNotifyClientError({stage: 'generate', message: 'Failed to fetch'}), false);
 });
 
+test('Turnstile 前端錯誤過濾：300*/600* 訪客環境失敗不洗版，110*/400*/render/timeout 仍即時告警', () => {
+  assert.equal(
+    shouldNotifyClientError({
+      stage: 'turnstile-error',
+      code: 'turnstile:300010',
+      message: 'Cloudflare Turnstile 驗證錯誤（300010）',
+    }),
+    false
+  );
+  assert.equal(
+    shouldNotifyClientError({
+      stage: 'turnstile-error',
+      code: 'turnstile:300030',
+      message: 'Cloudflare Turnstile 驗證錯誤（300030）',
+    }),
+    false
+  );
+  assert.equal(
+    shouldNotifyClientError({
+      stage: 'turnstile-error',
+      code: 'turnstile:600010',
+      message: 'Cloudflare Turnstile 驗證錯誤（600010）',
+    }),
+    false
+  );
+  assert.equal(
+    shouldNotifyClientError({
+      stage: 'turnstile-error',
+      code: 'turnstile:110200',
+      message: 'Cloudflare Turnstile 驗證錯誤（110200）',
+    }),
+    true
+  );
+  assert.equal(
+    shouldNotifyClientError({
+      stage: 'turnstile-error',
+      code: 'turnstile:400020',
+      message: 'Cloudflare Turnstile 驗證錯誤（400020）',
+    }),
+    true
+  );
+  assert.equal(
+    shouldNotifyClientError({
+      stage: 'turnstile-error',
+      code: 'turnstile-render',
+      message: 'Turnstile render failed',
+    }),
+    true
+  );
+  assert.equal(
+    shouldNotifyClientError({
+      stage: 'turnstile-error',
+      code: 'turnstile-timeout',
+      message: 'Cloudflare Turnstile 腳本載入逾時',
+    }),
+    true
+  );
+});
+
 test('Google Chat 卡片包含【點亮詩意 Pro】前綴與絕對網址按鈕', () => {
   const card = {
     status: 'failed',

@@ -6,7 +6,7 @@ import {useRouter} from 'next/navigation';
 import {Copy, Pencil, Printer, RotateCcw, Share2, Sparkles} from 'lucide-react';
 
 import {toast} from '@/hooks/use-toast';
-import {useIsMobile, useIsDesktop} from '@/hooks/use-mobile';
+import {useIsMobile, useDesktopLayout} from '@/hooks/use-mobile';
 import {useAuth} from '@/hooks/useAuth';
 import {useUsage, todayKeyTaipei} from '@/hooks/useUsage';
 
@@ -899,6 +899,7 @@ interface HomeViewProps {
   turnstileEnabled: boolean;
   setTurnstileToken: (v: string) => void;
   turnstileResetSignal: number;
+  viewportReady?: boolean;
   needsLogin: boolean;
   hasPhoto: boolean;
   ctaDisabled: boolean;
@@ -910,8 +911,12 @@ interface HomeViewProps {
 }
 
 function HomeView(p: HomeViewProps) {
-  const isDesktop = useIsDesktop();
-  return isDesktop ? <HomeViewDesktop {...p} /> : <HomeViewMobile {...p} />;
+  const {isDesktop, ready: viewportReady} = useDesktopLayout();
+  return isDesktop ? (
+    <HomeViewDesktop {...p} viewportReady={viewportReady} />
+  ) : (
+    <HomeViewMobile {...p} viewportReady={viewportReady} />
+  );
 }
 
 // ── 共用子區塊：FormGrid / PublishToggle / ErrorBanner / CtaLabel ────
@@ -1198,7 +1203,11 @@ function HomeViewMobile(p: HomeViewProps) {
       </div>
 
       <div style={{marginTop: 14}}>
-        <TurnstileGate onToken={p.setTurnstileToken} resetSignal={p.turnstileResetSignal} />
+        <TurnstileGate
+          onToken={p.setTurnstileToken}
+          resetSignal={p.turnstileResetSignal}
+          ready={p.viewportReady}
+        />
       </div>
 
       {p.lastError && (
@@ -1369,7 +1378,11 @@ function HomeViewDesktop(p: HomeViewProps) {
           <PublishToggle value={p.publishToWall} onChange={p.setPublishToWall} />
 
           <div>
-            <TurnstileGate onToken={p.setTurnstileToken} resetSignal={p.turnstileResetSignal} />
+            <TurnstileGate
+              onToken={p.setTurnstileToken}
+              resetSignal={p.turnstileResetSignal}
+              ready={p.viewportReady}
+            />
           </div>
 
           {p.lastError && (
@@ -1648,6 +1661,7 @@ interface ResultViewProps {
   turnstileReady: boolean;
   setTurnstileToken: (v: string) => void;
   turnstileResetSignal: number;
+  viewportReady?: boolean;
   lastError: string | null;
   isQuotaError: boolean;
   onDismissError: () => void;
@@ -1662,8 +1676,12 @@ interface ResultViewProps {
 }
 
 function ResultView(p: ResultViewProps) {
-  const isDesktop = useIsDesktop();
-  return isDesktop ? <ResultViewDesktop {...p} /> : <ResultViewMobile {...p} />;
+  const {isDesktop, ready: viewportReady} = useDesktopLayout();
+  return isDesktop ? (
+    <ResultViewDesktop {...p} viewportReady={viewportReady} />
+  ) : (
+    <ResultViewMobile {...p} viewportReady={viewportReady} />
+  );
 }
 
 /** 結果頁「事後公開到詩牆」按鈕（讓老師看到滿意的詩再分享，暱稱自動去識別化） */
@@ -1767,7 +1785,11 @@ function RegenPanel(p: ResultViewProps) {
 
       {!outOfQuota && p.turnstileEnabled && (
         <div style={{marginBottom: 8}}>
-          <TurnstileGate onToken={p.setTurnstileToken} resetSignal={p.turnstileResetSignal} />
+          <TurnstileGate
+            onToken={p.setTurnstileToken}
+            resetSignal={p.turnstileResetSignal}
+            ready={p.viewportReady}
+          />
         </div>
       )}
 

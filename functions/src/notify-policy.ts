@@ -161,6 +161,10 @@ const IMPORTANT_CLIENT_STAGES = new Set([
   'turnstile-error',
 ]);
 
+/** Cloudflare Turnstile 訪客環境／疑似機器人／網路逾時類代碼（200* / 300* / 600*），非網站設定故障 */
+const TURNSTILE_TRANSIENT_CODE_RX = /^turnstile:(?:200|300|600)\d{3}$/i;
+const TURNSTILE_TRANSIENT_MSG_RX = /[（(](?:200|300|600)\d{3}[）)]/;
+
 /**
  * 判斷前端回報的錯誤事件是否應即時推送到小工具專屬聊天室。
  * 攔截使用者主動取消、一般網路瞬斷與每日額度上限噪音，保留真正要修的 bug。
@@ -177,6 +181,12 @@ export function shouldNotifyClientError(input: {
 
   if (!message && !code) return false;
   if (CLIENT_NOISE_PATTERNS.some((rx) => rx.test(combined))) return false;
+  if (
+    stage === 'turnstile-error' &&
+    (TURNSTILE_TRANSIENT_CODE_RX.test(code) || TURNSTILE_TRANSIENT_MSG_RX.test(message))
+  ) {
+    return false;
+  }
   if (IMPORTANT_CLIENT_STAGES.has(stage)) return true;
   if (stage === 'auth-signin' && /popup-blocked/i.test(combined)) return false;
   return true;

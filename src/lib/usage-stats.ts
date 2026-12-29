@@ -10,7 +10,7 @@
  * - 嚴重前端錯誤（未捕獲例外、長輩圖匯出失敗、公開詩作失敗等）另送 /api/client-error 即時通知管理員
  */
 
-export const APP_VERSION_TAG = 'v1.2.0';
+export const APP_VERSION_TAG = 'v1.2.1';
 
 const ALLOWED_HOSTS = new Set(['cagoooo.github.io', 'photopoet-ha364.web.app']);
 const RECORD_BYOK_URL = 'https://asia-east1-akai-e693f.cloudfunctions.net/recordByokUsage';
