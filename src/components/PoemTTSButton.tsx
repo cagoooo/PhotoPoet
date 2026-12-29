@@ -3,6 +3,7 @@
 import {useEffect, useState} from 'react';
 import {Volume2, VolumeX} from 'lucide-react';
 import {Button} from '@/components/ui/button';
+import {trackStat} from '@/lib/usage-stats';
 
 interface PoemTTSButtonProps {
   poem: string;
@@ -45,6 +46,7 @@ export function PoemTTSButton({poem, className}: PoemTTSButtonProps) {
     u.onend = () => setIsSpeaking(false);
     u.onerror = () => setIsSpeaking(false);
     window.speechSynthesis.speak(u);
+    trackStat('ttsPlay');
     setIsSpeaking(true);
   };
 
@@ -53,7 +55,7 @@ export function PoemTTSButton({poem, className}: PoemTTSButtonProps) {
   return (
     <Button
       variant="outline"
-      className={`h-12 w-full rounded-md border border-[#9b6a36] bg-[#6f4a26] font-serif text-sm tracking-[0.16em] text-[#fff8dc] shadow-sm hover:bg-[#5c3b1d] hover:text-[#fff8dc] disabled:opacity-50 ${className ?? ''}`}
+      className={`h-12 w-full rounded-none font-serif text-sm tracking-[0.16em] shadow-sm transition-colors disabled:opacity-50 border-[var(--theme-tts-border)] bg-[var(--theme-tts-bg)] text-[var(--theme-tts-ink)] hover:bg-[var(--theme-tts-bg-hover)] hover:text-[var(--theme-tts-ink)] ${className ?? ''}`}
       onClick={handleToggle}
       disabled={!poem}
     >

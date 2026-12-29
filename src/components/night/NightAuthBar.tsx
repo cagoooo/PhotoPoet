@@ -7,6 +7,7 @@
 import Link from 'next/link';
 import {useAuth} from '@/hooks/useAuth';
 import {nightTokens as t, fz} from './atoms';
+import {reportClientErrorToBackend, trackStat, trackStatFail} from '@/lib/usage-stats';
 
 interface NightAuthBarProps {
   remaining?: number | null;
@@ -72,27 +73,45 @@ export function NightAuthBar({remaining, dailyLimit}: NightAuthBarProps) {
           </div>
         </div>
         <button
-          onClick={() => signIn().catch(e => console.error(e))}
+          onClick={() => {
+            trackStat('loginClick');
+            signIn()
+              .then(() => trackStat('loginOk'))
+              .catch(e => {
+                console.error(e);
+                const code = String(e?.code || '');
+                if (code === 'auth/popup-blocked') {
+                  trackStatFail('loginFail', 'popup-blocked', false);
+                } else if (code !== 'auth/popup-closed-by-user' && code !== 'auth/cancelled-popup-request') {
+                  trackStatFail('loginFail', 'auth-fail', false);
+                  reportClientErrorToBackend({
+                    stage: 'auth-signin',
+                    code: code || 'auth-fail',
+                    message: String(e?.message || e || 'Google 登入失敗'),
+                  });
+                }
+              });
+          }}
           style={{
-            background: 'transparent',
+            background: 'var(--theme-btn-bg)',
             border: `1px solid ${t.gold}`,
-            color: t.gold,
+            color: t.goldBright,
             padding: '7px 14px',
-            fontFamily: t.italic,
-            fontStyle: 'italic',
-            fontSize: fz(11),
+            fontFamily: t.serif,
+            fontSize: fz(11.5),
             letterSpacing: 1.5,
             cursor: 'pointer',
             transition: 'all .2s',
+            whiteSpace: 'nowrap',
           }}
           onMouseEnter={e => {
-            e.currentTarget.style.background = 'rgba(184,154,74,0.10)';
+            e.currentTarget.style.background = 'var(--theme-btn-bg-hover)';
           }}
           onMouseLeave={e => {
-            e.currentTarget.style.background = 'transparent';
+            e.currentTarget.style.background = 'var(--theme-btn-bg)';
           }}
         >
-          sign in ↗
+          Google 登入 ↗
         </button>
       </div>
     );
@@ -159,22 +178,21 @@ export function NightAuthBar({remaining, dailyLimit}: NightAuthBarProps) {
         >
           {name}
         </div>
-        <div style={{fontSize: fz(10), color: t.inkMute, letterSpacing: 1}}>
-          tonight · {remainingNum ?? '—'} of {limitNum}
+        <div style={{fontSize: fz(10.5), color: t.inkMute, letterSpacing: 1}}>
+          今日剩餘 {remainingNum ?? '—'} / {limitNum} 首
         </div>
       </div>
       <Link
         href="/history"
         style={{
-          fontSize: fz(11),
+          fontSize: fz(11.5),
           color: t.gold,
-          fontFamily: t.italic,
-          fontStyle: 'italic',
+          fontFamily: t.serif,
           textDecoration: 'none',
           whiteSpace: 'nowrap',
         }}
       >
-        my poems ↗
+        我的詩 ↗
       </Link>
       <button
         onClick={() => signOutUser().catch(e => console.error(e))}
@@ -212,6 +230,7 @@ function GeminiSkillHint({limit}: {limit: number}) {
       href={GEMINI_SKILL_URL}
       target="_blank"
       rel="noopener noreferrer"
+      onClick={() => trackStat('skillClick')}
       style={{
         display: 'block',
         marginBottom: 18,

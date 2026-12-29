@@ -1,6 +1,8 @@
 "use client";
 
 import {useEffect, useRef} from 'react';
+import {useTheme} from '@/components/night/ThemeProvider';
+import {reportClientErrorToBackend, trackStatFail} from '@/lib/usage-stats';
 
 declare global {
   interface Window {
@@ -18,7 +20,7 @@ interface TurnstileRenderOpts {
   size?: 'normal' | 'flexible' | 'compact';
   callback?: (token: string) => void;
   'expired-callback'?: () => void;
-  'error-callback'?: () => void;
+  'error-callback'?: (code?: string) => void;
 }
 
 interface TurnstileGateProps {
@@ -32,6 +34,7 @@ export function TurnstileGate({onToken, resetSignal}: TurnstileGateProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const widgetIdRef = useRef<string | null>(null);
   const onTokenRef = useRef(onToken);
+  const {theme} = useTheme();
   useEffect(() => {
     onTokenRef.current = onToken;
   }, [onToken]);
@@ -45,6 +48,8 @@ export function TurnstileGate({onToken, resetSignal}: TurnstileGateProps) {
 
     let cancelled = false;
     let pollId: ReturnType<typeof setInterval> | null = null;
+    const mountTime = Date.now();
+    let reportedLoadTimeout = false;
 
     const tryRender = () => {
       if (cancelled || !containerRef.current || !window.turnstile) return false;
@@ -52,15 +57,29 @@ export function TurnstileGate({onToken, resetSignal}: TurnstileGateProps) {
       try {
         widgetIdRef.current = window.turnstile.render(containerRef.current, {
           sitekey: SITE_KEY,
-          theme: 'dark',
+          theme: theme === 'light' ? 'light' : 'dark',
           size: 'flexible',
           callback: (token: string) => onTokenRef.current(token),
           'expired-callback': () => onTokenRef.current(''),
-          'error-callback': () => onTokenRef.current(''),
+          'error-callback': (code?: string) => {
+            onTokenRef.current('');
+            trackStatFail('turnstileFail', 'turnstile', false);
+            reportClientErrorToBackend({
+              stage: 'turnstile-error',
+              code: code ? `turnstile:${code}` : 'turnstile',
+              message: `Cloudflare Turnstile 驗證錯誤（${code || 'unknown'}）`,
+            });
+          },
         });
         return true;
-      } catch (e) {
+      } catch (e: any) {
         console.warn('[TurnstileGate] render failed:', e);
+        trackStatFail('turnstileFail', 'turnstile', false);
+        reportClientErrorToBackend({
+          stage: 'turnstile-error',
+          code: 'turnstile-render',
+          message: String(e?.message || e || 'Turnstile render failed'),
+        });
         return false;
       }
     };
@@ -70,8 +89,11 @@ export function TurnstileGate({onToken, resetSignal}: TurnstileGateProps) {
         if (tryRender() && pollId) {
           clearInterval(pollId);
           pollId = null;
+        } else if (!reportedLoadTimeout && Date.now() - mountTime > 12000) {
+          reportedLoadTimeout = true;
+          trackStatFail('turnstileFail', 'turnstile', false);
         }
-      }, 100);
+      }, 150);
     }
 
     return () => {
@@ -84,7 +106,7 @@ export function TurnstileGate({onToken, resetSignal}: TurnstileGateProps) {
         widgetIdRef.current = null;
       }
     };
-  }, []);
+  }, [theme]);
 
   useEffect(() => {
     if (resetSignal === undefined || resetSignal === 0) return;

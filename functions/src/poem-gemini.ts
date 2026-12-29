@@ -13,8 +13,14 @@ export function isValidPhotoDataUri(value: unknown): value is string {
   return typeof value === 'string' && IMAGE_DATA_URI.test(value);
 }
 
+export type GeminiErrorCode = 'timeout' | 'safety-blocked' | 'empty-output' | 'api-error';
+
 export class GeminiRequestError extends Error {
-  constructor(message: string, readonly status: number) {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly code: GeminiErrorCode = 'api-error',
+  ) {
     super(message);
     this.name = 'GeminiRequestError';
   }
@@ -34,7 +40,7 @@ type Fetcher = (url: string, init: {
 
 /**
  * fetcher 可在離線測試時注入。正式呼叫只需提供資料及 Secret Manager 讀出的金鑰。
- * API 回應錯誤保留 HTTP 狀態碼，讓既有的退還額度及 429／503 分流可繼續運作。
+ * API 回應錯誤保留 HTTP 狀態碼與分類代碼，讓既有的退還額度及告警分流可準確運作。
  */
 export async function generatePoemWithGemini(
   input: PoemRequest,
@@ -51,47 +57,69 @@ export async function generatePoemWithGemini(
     '只輸出詩本身，不要加任何解釋或前言。',
   ].filter(Boolean).join('\n\n');
 
-  const response = await fetcher(
-    'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent',
-    {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json', 'x-goog-api-key': apiKey},
-      body: JSON.stringify({
-        contents: [{parts: [
-          {text: prompt},
-          {inlineData: {mimeType: match[1], data: photoData}},
-        ]}],
-        generationConfig: {
-          temperature: input.isRegenerate ? 0.95 : 0.8,
-          topP: 0.95,
-          thinkingConfig: {thinkingBudget: 0},
-          responseMimeType: 'application/json',
-          responseJsonSchema: {
-            type: 'object',
-            properties: {poem: {type: 'string'}},
-            required: ['poem'],
+  let response: FetchResponse;
+  try {
+    response = await fetcher(
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent',
+      {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json', 'x-goog-api-key': apiKey},
+        body: JSON.stringify({
+          contents: [{parts: [
+            {text: prompt},
+            {inlineData: {mimeType: match[1], data: photoData}},
+          ]}],
+          generationConfig: {
+            temperature: input.isRegenerate ? 0.95 : 0.8,
+            topP: 0.95,
+            thinkingConfig: {thinkingBudget: 0},
+            responseMimeType: 'application/json',
+            responseJsonSchema: {
+              type: 'object',
+              properties: {poem: {type: 'string'}},
+              required: ['poem'],
+            },
           },
-        },
-      }),
-      signal: AbortSignal.timeout(45000),
-    },
-  );
+        }),
+        signal: AbortSignal.timeout(45000),
+      },
+    );
+  } catch (err: any) {
+    if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
+      throw new GeminiRequestError('AI 構思時間較長，本次請求逾時，請再試一次。', 504, 'timeout');
+    }
+    throw err;
+  }
 
   let payload: any;
   try {
     payload = await response.json();
   } catch {
-    if (!response.ok) throw new GeminiRequestError('Gemini 服務回應錯誤', response.status);
-    throw new Error('AI 模型未能產生有效的輸出。');
+    if (!response.ok) throw new GeminiRequestError('Gemini 服務回應錯誤', response.status, 'api-error');
+    throw new GeminiRequestError('AI 模型未能產生有效的輸出。', 502, 'empty-output');
   }
   if (!response.ok) {
     const detail = typeof payload?.error?.message === 'string'
       ? payload.error.message.slice(0, 300) : 'Gemini 服務回應錯誤';
-    throw new GeminiRequestError(detail, response.status);
+    throw new GeminiRequestError(detail, response.status, 'api-error');
+  }
+  if (payload?.promptFeedback?.blockReason) {
+    throw new GeminiRequestError(
+      `照片觸發安全過濾（${payload.promptFeedback.blockReason}）`,
+      422,
+      'safety-blocked',
+    );
   }
   const candidate = payload?.candidates?.[0];
   if (candidate?.finishReason && candidate.finishReason !== 'STOP') {
-    throw new Error('AI 模型未能產生有效的輸出。');
+    if (/SAFETY|RECITATION|PROHIBITED|BLOCKLIST/i.test(String(candidate.finishReason))) {
+      throw new GeminiRequestError(
+        `照片觸發安全過濾（${candidate.finishReason}）`,
+        422,
+        'safety-blocked',
+      );
+    }
+    throw new GeminiRequestError('AI 模型未能產生有效的輸出。', 502, 'empty-output');
   }
   const parts = candidate?.content?.parts;
   const text = Array.isArray(parts)
@@ -106,5 +134,5 @@ export async function generatePoemWithGemini(
   } catch {
     // 無效 JSON 與空回應都交給外層既有的退還額度流程。
   }
-  throw new Error('AI 模型未能產生有效的輸出。');
+  throw new GeminiRequestError('AI 模型未能產生有效的輸出。', 502, 'empty-output');
 }

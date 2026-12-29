@@ -50,6 +50,14 @@
   --theme-modal-corner-glow:
     radial-gradient(circle, rgba(232, 210, 140, 0.12) 0%, transparent 70%);
   --theme-badge-bg: rgba(184, 154, 74, 0.10);
+  /* 次要按鈕與朗讀鈕主題變數（深色：暗金玻璃感，高對比清晰） */
+  --theme-btn-bg: rgba(184, 154, 74, 0.10);
+  --theme-btn-bg-hover: rgba(184, 154, 74, 0.22);
+  --theme-btn-shadow: 0 8px 22px rgba(0, 0, 0, 0.35);
+  --theme-tts-bg: rgba(184, 154, 74, 0.15);
+  --theme-tts-bg-hover: rgba(184, 154, 74, 0.28);
+  --theme-tts-border: rgba(240, 228, 184, 0.35);
+  --theme-tts-ink: #f0e4b8;
   /* meta theme color (mobile address bar) */
   color-scheme: dark;
 }
@@ -98,6 +106,14 @@
   --theme-modal-corner-glow:
     radial-gradient(circle, rgba(184, 54, 44, 0.16) 0%, transparent 70%);
   --theme-badge-bg: rgba(184, 54, 44, 0.10);
+  /* 次要按鈕與朗讀鈕主題變數（月白：宣紙暖褐感） */
+  --theme-btn-bg: rgba(255, 248, 220, 0.58);
+  --theme-btn-bg-hover: rgba(111, 74, 38, 0.14);
+  --theme-btn-shadow: 0 8px 18px rgba(62, 43, 24, 0.08);
+  --theme-tts-bg: #6f4a26;
+  --theme-tts-bg-hover: #5c3b1d;
+  --theme-tts-border: #9b6a36;
+  --theme-tts-ink: #fff8dc;
   color-scheme: light;
 }
 

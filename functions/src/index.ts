@@ -1,12 +1,11 @@
 /**
  * PhotoPoet Cloud Functions (gen2, region asia-east1)
  *
- *   POST /api/generate  → generatePoem  (Gemini API)
- *   GET  /api/proxy     → proxyImage    (CORS-bypass image fetcher with SSRF guards)
- *
- * Both endpoints are reached through Firebase Hosting rewrites configured in firebase.json.
- *
- * Stage 2 only — Turnstile / Auth / Firestore quota will be layered in Stage 3 & 4.
+ *   POST /api/generate      → generatePoem      (Gemini API + Auth + Turnstile + Quota)
+ *   POST /api/publish       → publishPoem       (作者事後將私人詩公開到詩牆，姓名自動去識別化)
+ *   POST /api/client-error  → reportClientError (前端嚴重錯誤即時通報小工具專屬聊天室)
+ *   GET  /api/proxy         → proxyImage        (CORS-bypass image fetcher with SSRF guards)
+ *   Cron 03:00 Asia/Taipei  → dailyBackup       (Firestore 每日備份，失敗即告警)
  */
 
 import {onRequest} from 'firebase-functions/v2/https';
@@ -18,9 +17,19 @@ import {generatePoemWithGemini, isValidPhotoDataUri} from './poem-gemini';
 import {lookup} from 'node:dns/promises';
 import {isIP} from 'node:net';
 import {verifyTurnstile, getClientIp} from './turnstile';
-import {verifyIdToken, consumeQuota, refundQuota, savePoem, DAILY_LIMIT, QUOTA_EXCEEDED_MESSAGE} from './auth-quota';
+import {
+  verifyIdToken,
+  consumeQuota,
+  refundQuota,
+  savePoem,
+  publishPoemByOwner,
+  recordDailyStat,
+  DAILY_LIMIT,
+  QUOTA_EXCEEDED_MESSAGE,
+} from './auth-quota';
 import {notifyAdmin, type AlertCard} from './notify-line';
 import {notifyGoogleChat} from './notify-google-chat';
+import {classifyGeminiError, shouldNotifyClientError} from './notify-policy';
 
 setGlobalOptions({region: 'asia-east1', maxInstances: 10});
 
@@ -28,23 +37,41 @@ const GEMINI_KEY = defineSecret('GOOGLE_GENAI_API_KEY');
 const TURNSTILE_SECRET = defineSecret('TURNSTILE_SECRET');
 const LINE_TOKEN = defineSecret('PHOTOPOET_LINE_CHANNEL_ACCESS_TOKEN');
 const LINE_ADMIN = defineSecret('PHOTOPOET_LINE_ADMIN_USER_ID');
-const GOOGLE_CHAT_WEBHOOK_URL = defineSecret('GOOGLE_CHAT_WEBHOOK_URL');
+const SMALL_TOOLS_CHAT_WEBHOOK_URL = defineSecret('SMALL_TOOLS_CHAT_WEBHOOK_URL');
+
+const CLIENT_ERROR_ALLOWED_ORIGINS = new Set([
+  'https://cagoooo.github.io',
+  'https://photopoet-ha364.web.app',
+  'https://photopoet-ha364.firebaseapp.com',
+]);
+
+/** 簡易記憶體速率限制（避免單一 IP 惡意灌爆前端錯誤通報端點） */
+const clientErrHits = new Map<string, {count: number; start: number}>();
+function allowClientErrorRate(ip: string): boolean {
+  const now = Date.now();
+  if (clientErrHits.size > 500) clientErrHits.clear();
+  const entry = clientErrHits.get(ip);
+  if (!entry || now - entry.start >= 60_000) {
+    clientErrHits.set(ip, {count: 1, start: now});
+    return true;
+  }
+  entry.count += 1;
+  return entry.count <= 15;
+}
 
 /**
- * 站務通知：
- * - LINE：只發「失敗／錯誤」（status 'failed'），沿用 card.dedupeKey（同類錯誤每天一次）。
- *   所有網站共用同一個 LINE 官方帳號，免費方案每月只有 200 則，
- *   「有人來寫詩了」這類每次使用的通知與 warning 一律只發 Google Chat。
- * - Google Chat：每次都通知（dedupeKey 加上時間戳＋亂數），回應前最多等 2.5 秒，失敗不影響主功能
+ * 站務錯誤即時告警：
+ * - Google Chat（小工具專屬聊天室 SMALL_TOOLS_CHAT_WEBHOOK_URL）：
+ *   真實錯誤與異常立即推送（10 分鐘同類節流防洗版），回應前最多等 2.5 秒，失敗不影響主功能。
+ * - LINE：僅在嚴重 failed（非過載／逾時／安全攔截）時備援推送，沿用 24h 去重節省免費月額度。
  */
-async function notifyOps(card: AlertCard): Promise<void> {
+async function notifyOpsError(card: AlertCard, dedupeWindowMs = 10 * 60 * 1000): Promise<void> {
   if (card.status === 'failed') {
     notifyAdmin(card).catch(() => {});
   }
-  const everyTimeKey = `${card.dedupeKey}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   let timer: NodeJS.Timeout | undefined;
   await Promise.race([
-    notifyGoogleChat({...card, dedupeKey: everyTimeKey}).catch(() => {}),
+    notifyGoogleChat(card, {dedupeWindowMs}).catch(() => {}),
     new Promise<void>(resolve => {
       timer = setTimeout(resolve, 2500);
     }),
@@ -112,7 +139,6 @@ const STYLE_INSTRUCTIONS: Record<PoemStyle, string> = {
     '請寫一段溫暖正向的繁體中文早安問候語（2-4 行），適合長輩使用，加上祝福或人生小哲理。',
 };
 
-/** 給 LINE 通知 / 詩文牆 等 UI 顯示用的中文標籤（含 emoji） */
 const STYLE_DISPLAY: Record<PoemStyle, string> = {
   'modern': '🌸 現代詩',
   'seven-jueju': '🏯 七言絕句',
@@ -128,7 +154,7 @@ function isPoemStyle(s: unknown): s is PoemStyle {
 
 export const generatePoem = onRequest(
   {
-    secrets: [GEMINI_KEY, TURNSTILE_SECRET, LINE_TOKEN, LINE_ADMIN, GOOGLE_CHAT_WEBHOOK_URL],
+    secrets: [GEMINI_KEY, TURNSTILE_SECRET, LINE_TOKEN, LINE_ADMIN, SMALL_TOOLS_CHAT_WEBHOOK_URL],
     cors: true,
     memory: '512MiB',
     timeoutSeconds: 60,
@@ -160,24 +186,26 @@ export const generatePoem = onRequest(
       getClientIp(req as any)
     );
     if (!turnstile.ok) {
-      notifyGoogleChat({
+      recordDailyStat('turnstileBlocked').catch(() => {});
+      await notifyOpsError({
         status: 'warning',
-        dedupeKey: `turnstile-blocked-${user.uid}-${todayKeyTaipei()}`,
-        title: 'Turnstile 驗證失敗',
-        hero: user.name || user.email || user.uid,
+        dedupeKey: `turnstile-blocked-${todayKeyTaipei()}`,
+        title: 'Turnstile 人機驗證未通過',
+        hero: turnstile.reason || '驗證未通過',
         fields: [
-          {icon: '👤', label: '使用者', value: user.name || user.email || user.uid},
-          {icon: '🛡️', label: '階段', value: 'Turnstile'},
+          {icon: '🛡️', label: '階段', value: 'Turnstile 驗證'},
           {icon: '📌', label: '原因', value: turnstile.reason || '驗證未通過'},
         ],
-        footerNote: '已擋下請求，尚未呼叫 Gemini。',
-      }).catch(() => {});
-      res.status(403).json({error: turnstile.reason || '人機驗證失敗'});
+        footerNote: '已擋下請求、未消耗 Gemini 額度；若短時間大量出現請檢查 Cloudflare Turnstile 設定。',
+      });
+      res.status(403).json({
+        error: turnstile.reason || '人機驗證失敗，請稍候重新驗證再試。',
+        code: 'turnstile/failed',
+      });
       return;
     }
 
-    // 2026-12-03：照片格式檢查移到扣次數之前，避免「照片有問題也被扣一次」
-    // Frontend currently sends `{ photo }` — accept both shapes.
+    // 照片格式檢查放在扣次數之前，避免照片異常被白扣一次
     const photoDataUri: string | undefined = body.photoDataUri || body.photo;
 
     if (!photoDataUri || typeof photoDataUri !== 'string') {
@@ -186,7 +214,6 @@ export const generatePoem = onRequest(
     }
 
     if (photoDataUri.length > 14 * 1024 * 1024) {
-      // ~10 MB binary as base64 ≈ 13.4 MB — give a small margin.
       res.status(413).json({error: '圖片過大，請壓縮後再試'});
       return;
     }
@@ -206,20 +233,7 @@ export const generatePoem = onRequest(
     // 3️⃣ Per-user daily quota (transactional inc, no race)
     const quota = await consumeQuota(user);
     if (!quota.ok) {
-      notifyGoogleChat({
-        status: 'warning',
-        dedupeKey: `quota-blocked-${user.uid}-${todayKeyTaipei()}`,
-        title: '使用者已達產生限制',
-        hero: user.name || user.email || user.uid,
-        fields: [
-          {icon: '👤', label: '使用者', value: user.name || user.email || user.uid},
-          {icon: '⏱️', label: '限制', value: `每人每天 ${DAILY_LIMIT} 首（台北時間午夜重置）`},
-          {icon: '🔢', label: '今日剩餘', value: `${quota.remaining} 次`},
-          {icon: '📌', label: '原因', value: quota.reason || QUOTA_EXCEEDED_MESSAGE},
-        ],
-        progress: {current: DAILY_LIMIT, total: DAILY_LIMIT, label: '今日用量'},
-        footerNote: '已在 Gemini 呼叫前擋下，未消耗 API 額度。',
-      }).catch(() => {});
+      // 每日 3 首用完屬正常限流設計，已寫入 stats/daily-*.blocked 與匿名日報，不即時洗版聊天室
       res.status(429).json({
         error: quota.reason || QUOTA_EXCEEDED_MESSAGE,
         code: 'quota/daily-limit',
@@ -229,49 +243,40 @@ export const generatePoem = onRequest(
       return;
     }
 
-
     try {
       const output = await generatePoemWithGemini(
-        {photoDataUri, styleInstruction, freshSeed, isRegenerate}, GEMINI_KEY.value()
+        {photoDataUri, styleInstruction, freshSeed, isRegenerate},
+        GEMINI_KEY.value()
       );
 
-      // store history (best-effort — don't fail the request if write fails)
+      // store history (best-effort — 寫入失敗立即通知小工具專屬聊天室，但不阻斷老師看到詩)
       const publishToWall = body.publishToWall === true;
       let poemId: string | null = null;
       try {
         poemId = await savePoem(user.uid, output.poem, {
           style,
           isPublic: publishToWall,
-          // 用使用者顯示名稱（無則 fallback 到 email 前段，再無則匿名）
           displayName:
             user.name ||
             (user.email ? user.email.split('@')[0] : null) ||
             '匿名詩人',
         });
-      } catch (e) {
+      } catch (e: any) {
         console.warn('[generatePoem] savePoem failed', e);
+        recordDailyStat('saveErrors').catch(() => {});
+        await notifyOpsError({
+          status: 'warning',
+          dedupeKey: `save-poem-failed-${todayKeyTaipei()}`,
+          title: '詩作存進雲端失敗',
+          fields: [
+            {icon: '🎨', label: '風格', value: STYLE_DISPLAY[style]},
+            {icon: '💬', label: '錯誤', value: String(e?.message || e).slice(0, 200)},
+          ],
+          footerNote: '老師前端仍可正常看到詩，但「我的詩」紀錄未成功存檔，請檢查 Firestore 狀態。',
+        });
       }
 
-      // 「使用者活躍」告警：Google Chat 每一首都通知（方便即時發現有沒有人亂刷額度）；
-      // LINE 不推（成功類只發 Chat，LINE 月額度留給錯誤告警）
-      const todayKey = todayKeyTaipei();
-      const usedToday = DAILY_LIMIT - quota.remaining; // 含本次
-      const heroName = user.name || user.email?.split('@')[0] || '匿名詩人';
-      await notifyOps({
-        status: 'success',
-        dedupeKey: `user-active-${user.uid}-${todayKey}`,
-        title: '有人來寫詩了',
-        hero: `${heroName}，第 ${usedToday} 首詩誕生 ✨`,
-        fields: [
-          {icon: '👤', label: '使用者', value: user.email || heroName},
-          {icon: '🎨', label: '風格', value: STYLE_DISPLAY[style]},
-          {icon: '🔢', label: '今日剩餘', value: `${quota.remaining} 次`},
-          {icon: '🌐', label: '版本', value: 'PhotoPoet Pro'},
-        ],
-        progress: {current: usedToday, total: DAILY_LIMIT, label: '今日進度'},
-        footerNote: 'Google Chat 每次寫詩都通知；LINE 只在發生錯誤時通知 🌸',
-      });
-
+      // 2026-12-29 降噪：一般成功寫詩不再逐筆推播洗版，統一由每日 07:30 小工具摘要與後台儀表板彙報
       res.status(200).json({
         poem: output.poem,
         style,
@@ -281,66 +286,178 @@ export const generatePoem = onRequest(
       });
     } catch (err: any) {
       console.error('[generatePoem] error', err);
-      // 2026-12-03：AI 沒寫出詩就把這次退回，不讓老師白白被扣
+      recordDailyStat('geminiErrors').catch(() => {});
+      // AI 沒寫出詩就立刻退回當次次數
       const refunded = await refundQuota(user.uid, quota.day);
       const remainingAfter = refunded ?? quota.remaining;
-      const errStatus = err?.status === 429 ? 429 : err?.status === 503 ? 503 : 500;
-      const errMsg = String(err?.message || err || '生成詩詞失敗');
 
-      // ─────────────────────────────────────────────────────────────
-      // LINE 失敗告警 (best-effort，絕不擋 response)
-      //
-      // 三類錯誤分流，dedupe key 也分開避免互相蓋掉：
-      //   • Gemini quota 用盡 (429 / RESOURCE_EXHAUSTED) — 同日只通知 1 次
-      //   • Gemini 暫時過載 (503) — warning 主題；10 min backoff 自動處理
-      //   • 其他 5xx — failed 主題；同錯誤碼同日 1 次
-      //
-      // 不通知：401 (Auth) / 403 (Turnstile) / 後端 quota 已達 (429 from
-      //   consumeQuota) — 那些是使用者端問題或正常設計，站長無需救火
-      // ─────────────────────────────────────────────────────────────
-      const looksLikeQuota =
-        errStatus === 429 ||
-        /quota|RESOURCE_EXHAUSTED|Too Many Requests|rate ?limit/i.test(errMsg);
-      const looksLikeOverload =
-        errStatus === 503 || /overload|503/i.test(errMsg);
+      const classified = classifyGeminiError(err);
+      const rawErrMsg = String(err?.message || err || '生成詩詞失敗');
+      const todayKeyForErr = todayKeyTaipei();
 
-      const todayKeyForErr = new Intl.DateTimeFormat('en-CA', {
-        timeZone: 'Asia/Taipei',
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit',
-      }).format(new Date());
-      const heroNameForErr =
-        user.name || user.email?.split('@')[0] || '匿名詩人';
-
-      // Google Chat 每次失敗都通知；LINE 只發 status failed（過載 warning 不發），依 dedupeKey 每天一次
-      await notifyOps({
-        status: looksLikeOverload ? 'warning' : 'failed',
-        dedupeKey: looksLikeQuota
-          ? `gemini-quota-exhausted-${todayKeyForErr}`
-          : `gemini-error-${errStatus}-${todayKeyForErr}`,
-        title: looksLikeQuota
-          ? 'Gemini 免費額度用盡 ⸺'
-          : looksLikeOverload
-          ? 'Gemini 暫時過載 ⸺'
-          : '生詩失敗 ⸺',
-        hero: looksLikeQuota ? '今日 quota 已耗盡 ✦' : undefined,
+      await notifyOpsError({
+        status: classified.alertStatus,
+        dedupeKey: `gemini-${classified.category}-${todayKeyForErr}`,
+        title: classified.alertTitle,
+        hero: classified.alertHero,
         fields: [
-          {icon: '👤', label: '使用者', value: heroNameForErr},
-          {icon: '🎨', label: '風格', value: STYLE_DISPLAY[style]},
-          {icon: '🔢', label: '今日剩餘', value: `${remainingAfter} 次${refunded !== null ? '（已退還本次）' : ''}`},
-          {icon: '⚠️', label: '錯誤碼', value: String(errStatus)},
-          {icon: '💬', label: '原因', value: errMsg.slice(0, 200)},
+          {icon: '🎨', label: '風格', value: `${STYLE_DISPLAY[style]}${isRegenerate ? '（再寫一首）' : ''}`},
+          {icon: '🏷️', label: '錯誤分類', value: `${classified.category}（HTTP ${classified.httpStatus}）`},
+          {icon: '🔢', label: '額度處理', value: refunded !== null ? `已退還（剩餘 ${remainingAfter} 次）` : `退還失敗（剩餘 ${remainingAfter} 次）`},
+          {icon: '💬', label: '詳細訊息', value: rawErrMsg.slice(0, 240)},
         ],
-        footerNote: looksLikeQuota
-          ? '免費 tier 通常隔日 reset；考慮升 paid 或加 cap'
-          : looksLikeOverload
-          ? '常見現象，AI 服務側問題；頻繁出現可加重試'
-          : '請查 Cloud Functions logs 排查',
+        footerNote: classified.footerNote,
       });
 
-      res.status(errStatus).json({error: errMsg, remaining: remainingAfter, dailyLimit: DAILY_LIMIT, refunded: refunded !== null});
+      res.status(classified.httpStatus).json({
+        error: classified.userMessage,
+        code: classified.category,
+        remaining: remainingAfter,
+        dailyLimit: DAILY_LIMIT,
+        refunded: refunded !== null,
+      });
     }
+  }
+);
+
+// ─────────────────────────────────────────────────────────────────
+// publishPoem — 作者在結果頁事後一鍵分享私人詩到公開詩牆
+// ─────────────────────────────────────────────────────────────────
+
+export const publishPoem = onRequest(
+  {
+    secrets: [SMALL_TOOLS_CHAT_WEBHOOK_URL],
+    cors: true,
+    memory: '256MiB',
+    timeoutSeconds: 15,
+    maxInstances: 5,
+  },
+  async (req, res) => {
+    if (req.method === 'OPTIONS') {
+      res.status(204).send('');
+      return;
+    }
+    if (req.method !== 'POST') {
+      res.status(405).json({error: 'Method Not Allowed'});
+      return;
+    }
+
+    const user = await verifyIdToken(req.headers.authorization);
+    if (!user) {
+      res.status(401).json({error: '請先用 Google 帳號登入才能公開詩作'});
+      return;
+    }
+
+    const poemId = typeof req.body?.poemId === 'string' ? req.body.poemId.trim() : '';
+    try {
+      const result = await publishPoemByOwner(
+        user.uid,
+        poemId,
+        user.name || (user.email ? user.email.split('@')[0] : null)
+      );
+      if (!result.ok) {
+        res.status(result.status).json({error: result.error});
+        return;
+      }
+      res.status(200).json({
+        ok: true,
+        alreadyPublic: result.alreadyPublic,
+        displayName: result.displayName,
+      });
+    } catch (err: any) {
+      console.error('[publishPoem] error', err);
+      recordDailyStat('saveErrors').catch(() => {});
+      await notifyOpsError({
+        status: 'failed',
+        dedupeKey: `publish-poem-error-${todayKeyTaipei()}`,
+        title: '公開詩作到詩牆失敗',
+        fields: [
+          {icon: '💬', label: '錯誤', value: String(err?.message || err).slice(0, 220)},
+        ],
+        footerNote: '請檢查 Firestore 權限與連線狀態。',
+      });
+      res.status(500).json({error: '公開詩作失敗，請稍後再試。'});
+    }
+  }
+);
+
+// ─────────────────────────────────────────────────────────────────
+// reportClientError — 前端嚴重錯誤即時通知（小工具專屬聊天室）
+// ─────────────────────────────────────────────────────────────────
+
+export const reportClientError = onRequest(
+  {
+    secrets: [SMALL_TOOLS_CHAT_WEBHOOK_URL],
+    cors: true,
+    memory: '256MiB',
+    timeoutSeconds: 15,
+    maxInstances: 5,
+  },
+  async (req, res) => {
+    if (req.method === 'OPTIONS') {
+      res.status(204).send('');
+      return;
+    }
+    if (req.method !== 'POST') {
+      res.status(405).json({error: 'Method Not Allowed'});
+      return;
+    }
+
+    const origin = String(req.headers.origin || '').trim();
+    if (!CLIENT_ERROR_ALLOWED_ORIGINS.has(origin)) {
+      res.status(403).json({error: 'origin not allowed'});
+      return;
+    }
+
+    const ip = getClientIp(req as any) || 'unknown';
+    if (!allowClientErrorRate(ip)) {
+      res.status(429).json({error: 'too many reports'});
+      return;
+    }
+
+    let body: any = req.body;
+    if (typeof body === 'string') {
+      try {
+        body = JSON.parse(body);
+      } catch {
+        res.status(400).json({error: 'invalid payload'});
+        return;
+      }
+    }
+    body = body || {};
+
+    const stage = String(body.stage || 'unknown').slice(0, 60);
+    const code = String(body.code || '').slice(0, 80);
+    const message = String(body.message || '').slice(0, 300);
+    const version = String(body.version || 'unknown').slice(0, 40);
+    const device = String(body.device || 'unknown').slice(0, 30);
+    const pagePath = String(body.path || '/').slice(0, 120);
+
+    if (!shouldNotifyClientError({stage, code, message})) {
+      res.status(200).json({ok: true, notified: false, reason: 'filtered-noise'});
+      return;
+    }
+
+    recordDailyStat('clientErrors').catch(() => {});
+    const dedupeTag = `${stage}:${code || message.slice(0, 40)}`.replace(/[^a-zA-Z0-9:_-]/g, '_');
+    const result = await notifyGoogleChat(
+      {
+        status: 'failed',
+        dedupeKey: `client-err-${dedupeTag}-${todayKeyTaipei()}`,
+        title: `前端發生錯誤（${stage}）`,
+        hero: message.slice(0, 120),
+        fields: [
+          {icon: '📍', label: '發生階段', value: `${stage}（${pagePath}）`},
+          ...(code ? [{icon: '🏷️', label: '錯誤代碼', value: code}] : []),
+          {icon: '📱', label: '裝置／版本', value: `${device} · ${version}`},
+          {icon: '💬', label: '錯誤訊息', value: message || '（無詳細訊息）'},
+        ],
+        footerNote: '前端即時錯誤通報（不含使用者個資）；同類錯誤 10 分鐘內合併不重複洗版。',
+      },
+      {dedupeWindowMs: 10 * 60 * 1000}
+    );
+
+    res.status(200).json({ok: true, notified: result.ok, skipped: result.skipped});
   }
 );
 
@@ -397,7 +514,13 @@ async function assertSafeHostname(hostname: string): Promise<void> {
 }
 
 export const proxyImage = onRequest(
-  {cors: true, memory: '256MiB', timeoutSeconds: 30, maxInstances: 5},
+  {
+    secrets: [SMALL_TOOLS_CHAT_WEBHOOK_URL],
+    cors: true,
+    memory: '256MiB',
+    timeoutSeconds: 30,
+    maxInstances: 5,
+  },
   async (req, res) => {
     const url = String((req.query as any).url || '');
     if (!url) {
@@ -505,6 +628,17 @@ export const proxyImage = onRequest(
         return;
       }
       console.error('[proxyImage] error', err);
+      recordDailyStat('proxyErrors').catch(() => {});
+      await notifyOpsError({
+        status: 'warning',
+        dedupeKey: `proxy-image-error-${todayKeyTaipei()}`,
+        title: '圖片代理服務發生例外',
+        fields: [
+          {icon: '🌐', label: '目標網域', value: parsed.hostname},
+          {icon: '💬', label: '錯誤', value: String(err?.message || err).slice(0, 200)},
+        ],
+        footerNote: '請檢查目標圖片主機或 proxyImage 日誌。',
+      });
       res.status(500).json({error: err?.message || 'proxy 失敗'});
     } finally {
       clearTimeout(timer);
@@ -513,10 +647,10 @@ export const proxyImage = onRequest(
 );
 
 // ─────────────────────────────────────────────────────────────────
-// dailyBackup — P1：每天 03:00 Asia/Taipei export Firestore 到 GCS
+// dailyBackup — 每天 03:00 Asia/Taipei export Firestore 到 GCS
 //   • bucket: gs://photopoet-ha364-backups/<yyyy-mm-dd>/
 //   • lifecycle 30 天自動刪
-//   • 失敗推 LINE 告警
+//   • 成功保持安靜；失敗立刻推送小工具專屬 Google Chat 聊天室 + LINE
 // ─────────────────────────────────────────────────────────────────
 
 export const dailyBackup = onSchedule(
@@ -527,18 +661,10 @@ export const dailyBackup = onSchedule(
     timeoutSeconds: 540,
     memory: '256MiB',
     retryCount: 0,
+    secrets: [SMALL_TOOLS_CHAT_WEBHOOK_URL, LINE_TOKEN, LINE_ADMIN],
   },
   async () => {
-    // 不推 LINE 通知（節省月額度 200 條）。狀態靠 Cloud Logging：
-    //   gcloud functions logs read dailyBackup --region=asia-east1 --gen2
-    // 失敗會被 console.error 寫進 Logging，可日後在 GCP Console 設 alert
-    // policy 改用 email / Pub/Sub 推播（成本極低）。
-    const dateKey = new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'Asia/Taipei',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    }).format(new Date());
+    const dateKey = todayKeyTaipei();
     const outputUriPrefix = `gs://photopoet-ha364-backups/${dateKey}`;
     const databaseName = 'projects/photopoet-ha364/databases/(default)';
 
@@ -553,7 +679,18 @@ export const dailyBackup = onSchedule(
       if (!tokenRes.token) throw new Error('Could not obtain access token');
       accessToken = tokenRes.token;
     } catch (err: any) {
-      console.error('[dailyBackup] CRITICAL auth failed', {dateKey, error: String(err?.message || err)});
+      const msg = String(err?.message || err);
+      console.error('[dailyBackup] CRITICAL auth failed', {dateKey, error: msg});
+      await notifyOpsError({
+        status: 'failed',
+        dedupeKey: `daily-backup-auth-failed-${dateKey}`,
+        title: 'Firestore 每日備份授權失敗',
+        fields: [
+          {icon: '📅', label: '日期', value: dateKey},
+          {icon: '💬', label: '錯誤', value: msg.slice(0, 240)},
+        ],
+        footerNote: '請檢查 runtime SA 的 datastore.importExportAdmin 權限。',
+      });
       return;
     }
 
@@ -567,7 +704,7 @@ export const dailyBackup = onSchedule(
         },
         body: JSON.stringify({
           outputUriPrefix,
-          collectionIds: ['users', 'poems'],
+          collectionIds: ['users', 'poems', 'stats'],
         }),
       });
       const body = (await res.json()) as any;
@@ -582,9 +719,21 @@ export const dailyBackup = onSchedule(
         dateKey,
       });
     } catch (err: any) {
+      const msg = String(err?.message || err);
       console.error('[dailyBackup] CRITICAL export failed', {
         dateKey,
-        error: String(err?.message || err).slice(0, 500),
+        error: msg.slice(0, 500),
+      });
+      await notifyOpsError({
+        status: 'failed',
+        dedupeKey: `daily-backup-export-failed-${dateKey}`,
+        title: 'Firestore 每日備份失敗',
+        fields: [
+          {icon: '📅', label: '日期', value: dateKey},
+          {icon: '🪣', label: '目標位置', value: outputUriPrefix},
+          {icon: '💬', label: '錯誤', value: msg.slice(0, 240)},
+        ],
+        footerNote: '請檢查 GCS bucket 權限與 Firestore 匯出配額。',
       });
     }
   }

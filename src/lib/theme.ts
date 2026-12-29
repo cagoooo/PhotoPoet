@@ -102,26 +102,27 @@ export const THEME_TOKENS: Record<ThemeName, ThemeColors> = {
  * Inline-script-friendly snippet that runs BEFORE React hydration to set
  * `data-theme` on the <html> element, avoiding a flash on first paint.
  *
- * Reads localStorage('photopoet-theme'); fallback = matchMedia
- * `prefers-color-scheme: light` → 'light' else 'dark'.
+ * 2026-12-29：依使用者指示將預設主題設為夜空深色模式（dark），
+ * 升級遷移鍵至 photopoet-theme-default-v3-dark，讓老師第一眼即呈現深色質感，
+ * 手動切換成月白主題後仍會記住個人選擇。
  */
 export const THEME_INLINE_SCRIPT = `
 (function() {
   try {
     var stored = localStorage.getItem('photopoet-theme');
-    var migrated = localStorage.getItem('photopoet-theme-default-v2');
-    var theme = migrated ? stored : 'light';
-    if (!theme) theme = 'light';
+    var migrated = localStorage.getItem('photopoet-theme-default-v3-dark');
+    var theme = migrated ? stored : 'dark';
+    if (theme !== 'dark' && theme !== 'light') theme = 'dark';
     if (!migrated) {
-      localStorage.setItem('photopoet-theme', 'light');
-      localStorage.setItem('photopoet-theme-default-v2', '1');
+      localStorage.setItem('photopoet-theme', 'dark');
+      localStorage.setItem('photopoet-theme-default-v3-dark', '1');
     }
     document.documentElement.setAttribute('data-theme', theme);
   } catch (e) {
-    document.documentElement.setAttribute('data-theme', 'light');
+    document.documentElement.setAttribute('data-theme', 'dark');
   }
 })();
 `.trim();
 
 export const THEME_STORAGE_KEY = 'photopoet-theme';
-export const THEME_DEFAULT_MIGRATION_KEY = 'photopoet-theme-default-v2';
+export const THEME_DEFAULT_MIGRATION_KEY = 'photopoet-theme-default-v3-dark';

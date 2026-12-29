@@ -20,6 +20,7 @@ import {
 } from 'firebase/firestore';
 
 import {firebaseDb, isFirebaseConfigured} from '@/lib/firebase';
+import {reportClientErrorToBackend, trackStat} from '@/lib/usage-stats';
 import {useAuth} from '@/hooks/useAuth';
 import {toast} from '@/hooks/use-toast';
 import {PoemTTSButton} from '@/components/PoemTTSButton';
@@ -75,6 +76,7 @@ export default function HistoryPage() {
     try {
       await navigator.clipboard.writeText(poem);
       setCopiedId(id);
+      trackStat('copyPoem');
       toast({title: '已複製', description: '詩文已複製到剪貼簿。'});
       setTimeout(() => setCopiedId(prev => (prev === id ? null : prev)), 2000);
     } catch (err) {
@@ -112,7 +114,9 @@ export default function HistoryPage() {
       setHasMore(snap.docs.length === PAGE_SIZE);
     } catch (e: any) {
       console.error('[history] load error', e);
-      setError(e?.message || '無法載入歷史紀錄');
+      const msg = e?.message || '無法載入歷史紀錄';
+      setError(msg);
+      reportClientErrorToBackend({stage: 'history-load', code: e?.code || 'firestore', message: msg});
     } finally {
       setLoading(false);
     }
@@ -136,7 +140,7 @@ export default function HistoryPage() {
       <NightShell wide>
         <div style={{position: 'relative', zIndex: 1, padding: '0 var(--gut, 22px) 24px'}}>
           <TopBar
-            onBack={() => (window.location.href = '/')}
+            onBack={() => router.push('/')}
             backLabel="回首頁"
             rightSlot={<ThemeToggle />}
           />

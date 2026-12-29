@@ -13,9 +13,10 @@ test('Gemini 失敗時退回額度並保留 429 狀態', async () => {
   auth.verifyIdToken = async () => ({uid: 'test-user', name: '測試'});
   auth.consumeQuota = async () => ({ok: true, remaining: 2, day: '2026-01-01'});
   auth.refundQuota = async (uid, day) => { refund = {uid, day}; return 3; };
+  auth.recordDailyStat = async () => {};
   turnstile.verifyTurnstile = async () => ({ok: true});
   line.notifyAdmin = async () => {};
-  chat.notifyGoogleChat = async () => {};
+  chat.notifyGoogleChat = async () => ({ok: true});
   process.env.GOOGLE_GENAI_API_KEY = 'test-key';
   const oldFetch = global.fetch;
   global.fetch = async () => ({

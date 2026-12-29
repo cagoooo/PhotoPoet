@@ -8,18 +8,38 @@
  *
  * 注意：對極小或極大圖都安全（scale 自動 cap 在 1）。
  */
+export class ImageCompressError extends Error {
+  constructor(message: string, readonly code: 'file-unsupported' | 'file-too-large' | 'image-compress-fail') {
+    super(message);
+    this.name = 'ImageCompressError';
+  }
+}
+
+function looksLikeHeic(input: Blob | File): boolean {
+  const type = (input.type || '').toLowerCase();
+  if (type.includes('heic') || type.includes('heif')) return true;
+  if ('name' in input && typeof input.name === 'string') {
+    return /\.(heic|heif)$/i.test(input.name);
+  }
+  return false;
+}
+
 export async function compressImage(
   input: Blob | File,
   maxDim = 1024,
   quality = 0.85
 ): Promise<string> {
+  if (input.size > 20 * 1024 * 1024) {
+    throw new ImageCompressError('照片檔案超過 20MB，請先裁切或換一張較小的照片。', 'file-too-large');
+  }
+  const isHeic = looksLikeHeic(input);
   // createImageBitmap 比 Image.onload 快，且支援 OffscreenCanvas friendly
   let bitmap: ImageBitmap;
   try {
     bitmap = await createImageBitmap(input);
-  } catch (err) {
+  } catch {
     // Safari / 舊瀏覽器 fallback：用 <img> + dataURL
-    return await fallbackResize(input, maxDim, quality);
+    return await fallbackResize(input, maxDim, quality, isHeic);
   }
 
   const scale = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height));
@@ -44,7 +64,12 @@ export async function compressImage(
   return canvas.toDataURL('image/jpeg', quality);
 }
 
-async function fallbackResize(input: Blob | File, maxDim: number, quality: number): Promise<string> {
+async function fallbackResize(
+  input: Blob | File,
+  maxDim: number,
+  quality: number,
+  isHeic: boolean
+): Promise<string> {
   return new Promise((resolve, reject) => {
     const url = URL.createObjectURL(input);
     const img = new Image();
@@ -58,7 +83,7 @@ async function fallbackResize(input: Blob | File, maxDim: number, quality: numbe
       const ctx = canvas.getContext('2d');
       if (!ctx) {
         URL.revokeObjectURL(url);
-        reject(new Error('無法建立畫布以壓縮圖片'));
+        reject(new ImageCompressError('無法建立畫布以壓縮圖片', 'image-compress-fail'));
         return;
       }
       ctx.fillStyle = '#ffffff';
@@ -69,7 +94,16 @@ async function fallbackResize(input: Blob | File, maxDim: number, quality: numbe
     };
     img.onerror = () => {
       URL.revokeObjectURL(url);
-      reject(new Error('無法載入圖片'));
+      if (isHeic) {
+        reject(
+          new ImageCompressError(
+            '這張照片是蘋果 HEIC 格式，目前瀏覽器無法直接讀取，請改選 JPG / PNG 照片或先截圖再上傳。',
+            'file-unsupported'
+          )
+        );
+      } else {
+        reject(new ImageCompressError('無法讀取這張圖片，請換一張 JPG / PNG 照片再試。', 'image-compress-fail'));
+      }
     };
     img.src = url;
   });

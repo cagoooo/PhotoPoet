@@ -3,7 +3,7 @@
 import {useState, useCallback, useRef, useEffect, type CSSProperties} from 'react';
 import Link from 'next/link';
 import {useRouter} from 'next/navigation';
-import {Copy, Printer, Share2} from 'lucide-react';
+import {Copy, Printer, Share2, Sparkles} from 'lucide-react';
 
 import {toast} from '@/hooks/use-toast';
 import {useIsMobile, useIsDesktop} from '@/hooks/use-mobile';
@@ -14,7 +14,7 @@ import {TurnstileGate} from '@/components/TurnstileGate';
 import {UseGuideDialog} from '@/components/UseGuideDialog';
 import {PoemTTSButton} from '@/components/PoemTTSButton';
 
-import {compressImage} from '@/lib/compress-image';
+import {compressImage, ImageCompressError} from '@/lib/compress-image';
 import {
   renderPoemImage,
   triggerDownload,
@@ -22,6 +22,7 @@ import {
   FORMAT_FILENAMES,
   type PoemFormat,
 } from '@/lib/poem-image';
+import {reportClientErrorToBackend, trackStat, trackStatFail} from '@/lib/usage-stats';
 
 import {
   nightTokens as t,
@@ -33,7 +34,7 @@ import {
   Panel,
   GlowRule,
 } from '@/components/night/atoms';
-import {NightAuthBar} from '@/components/night/NightAuthBar';
+import {NightAuthBar, GEMINI_SKILL_URL} from '@/components/night/NightAuthBar';
 import {NightSiteFooter} from '@/components/night/NightSiteFooter';
 import {ThemeToggle} from '@/components/night/ThemeToggle';
 import {useTheme} from '@/components/night/ThemeProvider';
@@ -107,23 +108,47 @@ export default function Home() {
   const [dailyLimit, setDailyLimit] = useState<number | null>(null);
   const [poemStyle, setPoemStyle] = useState<PoemStyleValue>('modern');
   const [publishToWall, setPublishToWall] = useState(false);
+  const [poemId, setPoemId] = useState<string | null>(null);
+  const [isPublished, setIsPublished] = useState(false);
+  const [isPublishing, setIsPublishing] = useState(false);
   const [downloadFormat, setDownloadFormat] = useState<PoemFormat>('embed');
   const [isRegenerating, setIsRegenerating] = useState(false);
   const [showGuide, setShowGuide] = useState(false);
   const [welcomedUid, setWelcomedUid] = useState<string | null>(null);
-  /** 上一次 submit 失敗的訊息（顯示在 home view CTA 上方 banner，比 toast 持久） */
+  /** 上一次 submit 失敗的訊息（顯示在 CTA 上方 banner，比 toast 持久） */
   const [lastError, setLastError] = useState<string | null>(null);
+  const [isQuotaError, setIsQuotaError] = useState(false);
+  const abortCtrlRef = useRef<AbortController | null>(null);
   const {user, getIdToken, signIn} = useAuth();
 
   /** 觸發 Google 登入（需在使用者點擊的同步流程中呼叫，彈出視窗才不會被擋） */
   const startGoogleSignIn = () => {
+    trackStat('loginClick');
     signIn()
-      .then(() => setLastError(null))
+      .then(() => {
+        trackStat('loginOk');
+        setLastError(null);
+        setIsQuotaError(false);
+      })
       .catch(e => {
         console.error('signIn failed', e);
+        const code = String(e?.code || '');
+        if (code === 'auth/popup-blocked') {
+          trackStatFail('loginFail', 'popup-blocked', false);
+        } else if (code !== 'auth/popup-closed-by-user' && code !== 'auth/cancelled-popup-request') {
+          trackStatFail('loginFail', 'auth-fail', false);
+          reportClientErrorToBackend({
+            stage: 'auth-signin',
+            code: code || 'auth-fail',
+            message: String(e?.message || e || 'Google 登入失敗'),
+          });
+        }
         toast({
           title: '登入失敗',
-          description: e?.message || '請稍後再試。',
+          description:
+            code === 'auth/popup-blocked'
+              ? '瀏覽器封鎖了 Google 登入視窗，請允許彈出視窗或改用 Chrome / Safari 開啟。'
+              : e?.message || '請稍後再試。',
         });
       });
   };
@@ -174,9 +199,16 @@ export default function Home() {
       const dataUrl = await compressImage(file);
       setPhoto(dataUrl);
       setPoem('');
+      setPoemId(null);
+      setIsPublished(false);
+      setLastError(null);
+      setIsQuotaError(false);
+      trackStat('photoAdd');
     } catch (err: any) {
       console.error('compress failed', err);
-      toast({title: '無法處理圖片', description: err?.message || '請換一張圖片再試。'});
+      const code = err instanceof ImageCompressError ? err.code : 'image-compress-fail';
+      trackStatFail('photoReject', code, false);
+      toast({title: '無法處理圖片', description: err?.message || '請換一張 JPG / PNG 圖片再試。'});
     }
   };
 
@@ -213,11 +245,19 @@ export default function Home() {
         const dataUrl = await compressImage(blob);
         setPhoto(dataUrl);
         setPoem('');
+        setPoemId(null);
+        setIsPublished(false);
+        setLastError(null);
+        setIsQuotaError(false);
+        trackStat('urlFetchOk');
       } catch (err: any) {
+        const code = err instanceof ImageCompressError ? err.code : 'image-compress-fail';
+        trackStatFail('photoReject', code, false);
         toast({title: '無法處理圖片', description: err?.message || '請換一張圖再試。'});
       }
     } catch (error: any) {
       console.error('Error fetching image:', error);
+      trackStatFail('urlFetchFail', 'url-fetch-fail', false);
       toast({title: '圖片讀取失敗！', description: error.message || '無法從提供的網址讀取圖片。'});
     } finally {
       setIsGenerating(false);
@@ -226,10 +266,12 @@ export default function Home() {
 
   // ─── 主流程：生詩 ─────────────────────────────────────────────────
   const handleSubmit = async (
-    arg?: {regenerate?: boolean} | number,
+    arg?: {regenerate?: boolean; style?: PoemStyleValue} | number,
     delay = 1000,
   ) => {
     const isRegen = typeof arg === 'object' && !!arg?.regenerate;
+    const targetStyle: PoemStyleValue =
+      typeof arg === 'object' && arg?.style ? arg.style : poemStyle;
     let retries = typeof arg === 'number' ? arg : 3;
     if (!photo) {
       toast({title: '錯誤！', description: '請先上傳一張照片。'});
@@ -241,12 +283,17 @@ export default function Home() {
       return;
     }
     if (turnstileEnabled && !turnstileToken) {
-      toast({title: '尚未通過人機驗證', description: '請等待上方驗證框出現綠色勾勾後再試。'});
+      toast({title: '尚未通過人機驗證', description: '請等待人機驗證框出現綠色勾勾後再試。'});
       return;
     }
+    abortCtrlRef.current?.abort();
+    const controller = new AbortController();
+    abortCtrlRef.current = controller;
+
     if (isRegen) setIsRegenerating(true);
     else setIsGenerating(true);
     setLastError(null);
+    setIsQuotaError(false);
     const idToken = await getIdToken().catch(() => null);
     if (!idToken) {
       if (isRegen) setIsRegenerating(false);
@@ -255,7 +302,7 @@ export default function Home() {
       return;
     }
     const buildBody = () =>
-      JSON.stringify({photo, turnstileToken, style: poemStyle, regenerate: isRegen, publishToWall});
+      JSON.stringify({photo, turnstileToken, style: targetStyle, regenerate: isRegen, publishToWall});
     const buildHeaders = () => {
       const h: Record<string, string> = {'Content-Type': 'application/json', Accept: 'application/json'};
       h.Authorization = `Bearer ${idToken}`;
@@ -266,14 +313,19 @@ export default function Home() {
         method: 'POST',
         headers: buildHeaders(),
         body: buildBody(),
+        signal: controller.signal,
       });
       while (!response.ok && response.status === 503 && retries > 0) {
         console.warn(`AI模型目前過載，重試中... 剩餘 ${retries} 次`);
         await new Promise(resolve => setTimeout(resolve, delay));
+        if (controller.signal.aborted) {
+          throw new DOMException('已取消請求', 'AbortError');
+        }
         response = await fetch(`${API_BASE}/api/generate`, {
           method: 'POST',
           headers: buildHeaders(),
           body: buildBody(),
+          signal: controller.signal,
         });
         retries--;
         delay *= 3;
@@ -281,13 +333,15 @@ export default function Home() {
       if (!response.ok) {
         let errorMessage = `生成失敗（HTTP ${response.status}），請稍後再試。`;
         let bodyError: string | undefined;
+        let bodyCode = '';
         let isDailyLimit = false;
         let wasRefunded = false;
         // 嘗試解析後端 JSON error，拿 message + 用量資訊
         try {
           const errBody = await response.json();
           if (errBody?.error) bodyError = String(errBody.error);
-          isDailyLimit = errBody?.code === 'quota/daily-limit';
+          if (errBody?.code) bodyCode = String(errBody.code);
+          isDailyLimit = bodyCode === 'quota/daily-limit';
           wasRefunded = errBody?.refunded === true;
           if (typeof errBody?.dailyLimit === 'number') setDailyLimit(errBody.dailyLimit);
           if (typeof errBody?.remaining === 'number') setRemaining(errBody.remaining);
@@ -296,44 +350,80 @@ export default function Home() {
         // 偵測 Gemini quota 訊息（優先級最高，無論 status code）
         const looksLikeQuota =
           response.status === 429 ||
+          bodyCode === 'quota-exhausted' ||
           /quota|RESOURCE_EXHAUSTED|Too Many Requests|rate ?limit/i.test(
             bodyError || '',
           );
+
+        let statCode = 'internal';
         if (isDailyLimit) {
-          // 每人每天 3 首已用完（後端在呼叫 Gemini 前就擋下）
           errorMessage = bodyError || QUOTA_EXCEEDED_MSG;
+          statCode = 'quota-daily';
+          setIsQuotaError(true);
+          trackStat('quotaOut');
         } else if (looksLikeQuota) {
           errorMessage =
-            'AI 今日的免費額度暫時用完了 ⸺ 請稍後再試（通常隔日重置），或請站長升級付費方案。';
+            'AI 今日的免費額度暫時用完了 ⸺ 請稍後再試（通常隔日重置），或改用「點亮詩意 Gemini 技能」。';
+          statCode = '429:RESOURCE_EXHAUSTED';
+          setIsQuotaError(true);
+        } else if (response.status === 504 || bodyCode === 'timeout') {
+          errorMessage = bodyError || 'AI 構思時間較長，本次請求逾時，請再試一次。';
+          statCode = 'timeout';
+        } else if (response.status === 422 || bodyCode === 'safety-blocked') {
+          errorMessage = bodyError || '這張照片可能觸發 AI 安全審查機制，請換一張照片再試。';
+          statCode = 'safety-blocked';
+        } else if (response.status === 502 || bodyCode === 'empty-output') {
+          errorMessage = bodyError || 'AI 這次沒有寫出完整詩句，請再試一次。';
+          statCode = 'empty-output';
         } else if (response.status === 404) {
           errorMessage = '找不到生詩 API（可能後端尚未部署），請稍後再試。';
+          statCode = '404:NOT_FOUND';
         } else if (response.status === 503) {
           errorMessage = 'AI 模型目前過載，已重試數次仍失敗。請稍後再試。';
+          statCode = '503:UNAVAILABLE';
         } else if (response.status === 401) {
           errorMessage = bodyError || LOGIN_REQUIRED_MSG;
+          statCode = 'unauthenticated';
         } else if (response.status === 403) {
           errorMessage =
             bodyError ||
-            '登入狀態失效或權限不足。請重新登入後再試。';
+            '人機驗證或登入狀態失效，請重新驗證或重新登入後再試。';
+          statCode = bodyCode === 'turnstile/failed' ? 'turnstile' : '403:FORBIDDEN';
         } else if (bodyError) {
-          // 其他錯誤但後端有提供原因 → 顯示後端的 message
           errorMessage = bodyError;
         }
         if (wasRefunded) errorMessage += '（這次沒有扣你的次數）';
+        trackStatFail('poemFail', statCode, !isDailyLimit);
         throw new Error(errorMessage);
       }
       const data = await response.json();
-      setPoem(normalizePoemTextForStyle(data.poem, findStyle(poemStyle)));
+      setPoem(normalizePoemTextForStyle(data.poem, findStyle(targetStyle)));
+      setPoemId(typeof data.poemId === 'string' ? data.poemId : null);
+      setIsPublished(publishToWall);
       if (typeof data.remaining === 'number') setRemaining(data.remaining);
       if (typeof data.dailyLimit === 'number') setDailyLimit(data.dailyLimit);
       setLastError(null);
+      setIsQuotaError(false);
+      trackStat('poemOk');
+      if (isRegen) trackStat('poemRegen');
+      if (publishToWall) trackStat('publishWall');
       toast({title: '詩成 ✦', description: '靈感之詩翩然降臨。'});
     } catch (error: any) {
+      if (error?.name === 'AbortError' || controller.signal.aborted) {
+        toast({title: '已取消', description: '已中止本次寫詩請求。'});
+        return;
+      }
       console.error('Error:', error);
       const message = error?.message || '無法生成詩詞，請稍後再試。';
+      if (/failed to fetch|load failed|networkerror/i.test(message)) {
+        trackStatFail('poemFail', 'network', true);
+      }
       setLastError(message);
       toast({title: '生成失敗 ⸺', description: message});
     } finally {
+      if (abortCtrlRef.current === controller) {
+        abortCtrlRef.current = null;
+      }
       setIsGenerating(false);
       setIsRegenerating(false);
       setTurnstileToken('');
@@ -341,7 +431,52 @@ export default function Home() {
     }
   };
 
-  const handleRegenerate = () => handleSubmit({regenerate: true});
+  const handleRegenerate = (nextStyle?: PoemStyleValue) => {
+    const targetStyle = nextStyle ?? poemStyle;
+    if (nextStyle && nextStyle !== poemStyle) {
+      setPoemStyle(nextStyle);
+    }
+    handleSubmit({regenerate: true, style: targetStyle});
+  };
+
+  const handlePublishToWall = useCallback(async () => {
+    if (!poemId || isPublished || isPublishing) return;
+    if (!user || user.isAnonymous) {
+      promptGoogleLogin();
+      return;
+    }
+    setIsPublishing(true);
+    try {
+      const idToken = await getIdToken();
+      if (!idToken) throw new Error('請先重新登入後再試');
+      const res = await fetch(`${API_BASE}/api/publish`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({poemId}),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data?.error || `公開失敗（HTTP ${res.status}）`);
+      }
+      setIsPublished(true);
+      trackStat('publishWall');
+      toast({
+        title: '已分享至詩牆 ✦',
+        description: `作者名稱已自動去識別化為「${data?.displayName || '匿名詩人'}」。`,
+      });
+    } catch (err: any) {
+      console.error('[publish] error', err);
+      const msg = err?.message || '公開詩作失敗，請稍後再試。';
+      trackStatFail('poemFail', 'save-fail', false);
+      reportClientErrorToBackend({stage: 'publish-poem', code: 'save-fail', message: msg});
+      toast({title: '公開失敗', description: msg});
+    } finally {
+      setIsPublishing(false);
+    }
+  }, [poemId, isPublished, isPublishing, user, getIdToken, API_BASE]);
 
   // ─── 下載 / 列印 / 分享 ───────────────────────────────────────────
   const handleFormatDownload = useCallback(async () => {
@@ -356,13 +491,17 @@ export default function Home() {
         theme,
       });
       triggerDownload(dataUrl, FORMAT_FILENAMES[downloadFormat]);
+      trackStat('downloadImg');
       toast({
         title: '下載成功！',
         description: `已產出${FORMAT_LABELS[downloadFormat].replace(/^[\p{Emoji}\s]+/u, '')}版型。`,
       });
     } catch (err: any) {
       console.error(err);
-      toast({title: '下載失敗', description: err?.message || '產出圖片失敗。'});
+      const msg = err?.message || '產出圖片失敗。';
+      trackStatFail('poemFail', 'download-fail', false);
+      reportClientErrorToBackend({stage: 'download-image', code: 'download-fail', message: msg});
+      toast({title: '下載失敗', description: msg});
     } finally {
       setIsDownloadGenerating(false);
     }
@@ -373,6 +512,7 @@ export default function Home() {
       toast({title: '錯誤！', description: '請先上傳照片並生成詩詞。'});
       return;
     }
+    trackStat('printPoem');
     window.print();
   };
 
@@ -431,10 +571,14 @@ export default function Home() {
         const blob = await (await fetch(dataURL)).blob();
         const file = new File([blob], 'poem_image.png', {type: 'image/png'});
         await navigator.share({files: [file], title: '我的 AI 詩詞圖片'});
+        trackStat('sharePoem');
         toast({title: '分享成功！', description: '圖片已成功分享！'});
       }
-    } catch {
-      toast({title: '分享失敗！', description: '分享圖片時發生錯誤。'});
+    } catch (err: any) {
+      if (err?.name !== 'AbortError') {
+        trackStatFail('poemFail', 'share-fail', false);
+        toast({title: '分享失敗！', description: '分享圖片時發生錯誤。'});
+      }
     } finally {
       setIsEmbedGenerating(false);
     }
@@ -446,6 +590,7 @@ export default function Home() {
       .writeText(poem)
       .then(() => {
         setIsCopied(true);
+        trackStat('copyPoem');
         toast({title: '已複製！', description: '完整詩句已複製到剪貼簿。'});
         setTimeout(() => setIsCopied(false), 2000);
       })
@@ -458,10 +603,16 @@ export default function Home() {
   const handleClearPhoto = () => {
     setPhoto(null);
     setPoem('');
+    setPoemId(null);
+    setIsPublished(false);
+    setLastError(null);
+    setIsQuotaError(false);
   };
 
   const handleBackFromResult = () => {
     setPoem('');
+    setLastError(null);
+    setIsQuotaError(false);
   };
 
   // ─── 派生狀態 ─────────────────────────────────────────────────────
@@ -499,13 +650,30 @@ export default function Home() {
             <ResultView
               photo={photo!}
               poem={poem}
+              poemId={poemId}
+              poemStyle={poemStyle}
+              setPoemStyle={setPoemStyle}
               styleMeta={styleMeta}
-              publish={publishToWall}
+              publish={isPublished}
+              isPublishing={isPublishing}
+              onPublishToWall={handlePublishToWall}
               onBack={handleBackFromResult}
               onCopy={handleCopy}
               isCopied={isCopied}
               onRegenerate={handleRegenerate}
               isRegenerating={isRegenerating}
+              remaining={remaining}
+              dailyLimit={dailyLimit}
+              turnstileEnabled={turnstileEnabled}
+              turnstileReady={!turnstileEnabled || !!turnstileToken}
+              setTurnstileToken={setTurnstileToken}
+              turnstileResetSignal={turnstileResetSignal}
+              lastError={lastError}
+              isQuotaError={isQuotaError}
+              onDismissError={() => {
+                setLastError(null);
+                setIsQuotaError(false);
+              }}
               onPrint={handlePrint}
               onFormatDownload={handleFormatDownload}
               isDownloadGenerating={isDownloadGenerating}
@@ -541,7 +709,11 @@ export default function Home() {
               onCta={handleCtaClick}
               onShowGuide={() => setShowGuide(true)}
               lastError={lastError}
-              onDismissError={() => setLastError(null)}
+              isQuotaError={isQuotaError}
+              onDismissError={() => {
+                setLastError(null);
+                setIsQuotaError(false);
+              }}
             />
           )}
         </NightShell>
@@ -552,6 +724,7 @@ export default function Home() {
           photo={photo}
           formZh={styleMeta.zh}
           onCancel={() => {
+            abortCtrlRef.current?.abort();
             setIsGenerating(false);
             setIsRegenerating(false);
           }}
@@ -628,6 +801,7 @@ interface HomeViewProps {
   onCta: () => void;
   onShowGuide: () => void;
   lastError: string | null;
+  isQuotaError: boolean;
   onDismissError: () => void;
 }
 
@@ -724,7 +898,15 @@ function PublishToggle({value, onChange}: {value: boolean; onChange: (v: boolean
   );
 }
 
-function ErrorBanner({message, onDismiss}: {message: string; onDismiss: () => void}) {
+function ErrorBanner({
+  message,
+  isQuotaError,
+  onDismiss,
+}: {
+  message: string;
+  isQuotaError?: boolean;
+  onDismiss: () => void;
+}) {
   return (
     <div
       role="alert"
@@ -753,9 +935,31 @@ function ErrorBanner({message, onDismiss}: {message: string; onDismiss: () => vo
             marginBottom: 4,
           }}
         >
-          生成失敗 ⸺
+          {isQuotaError ? '今日額度已用完 ⸺' : '生成失敗 ⸺'}
         </div>
         <div style={{color: t.ink}}>{message}</div>
+        {isQuotaError && (
+          <a
+            href={GEMINI_SKILL_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={() => trackStat('skillClick')}
+            style={{
+              display: 'inline-block',
+              marginTop: 10,
+              padding: '7px 12px',
+              border: `1px solid ${t.gold}`,
+              background: 'var(--theme-btn-bg)',
+              color: 'var(--theme-gold-bright)',
+              fontFamily: t.serif,
+              fontSize: fz(12),
+              letterSpacing: 1,
+              textDecoration: 'none',
+            }}
+          >
+            ✨ 改用點亮詩意 Gemini 技能（不受每日 3 首限制）↗
+          </a>
+        )}
       </div>
       <button
         type="button"
@@ -894,7 +1098,7 @@ function HomeViewMobile(p: HomeViewProps) {
 
       {p.lastError && (
         <div style={{marginTop: 14}}>
-          <ErrorBanner message={p.lastError} onDismiss={p.onDismissError} />
+          <ErrorBanner message={p.lastError} isQuotaError={p.isQuotaError} onDismiss={p.onDismissError} />
         </div>
       )}
 
@@ -1062,7 +1266,9 @@ function HomeViewDesktop(p: HomeViewProps) {
             <TurnstileGate onToken={p.setTurnstileToken} resetSignal={p.turnstileResetSignal} />
           </div>
 
-          {p.lastError && <ErrorBanner message={p.lastError} onDismiss={p.onDismissError} />}
+          {p.lastError && (
+            <ErrorBanner message={p.lastError} isQuotaError={p.isQuotaError} onDismiss={p.onDismissError} />
+          )}
 
           <GoldButton onClick={p.onCta} disabled={p.ctaDisabled} style={{marginTop: 6}}>
             {ctaLabel(p)}
@@ -1307,18 +1513,32 @@ function PhotoPreview({photo, onClear}: {photo: string; onClear: () => void}) {
 }
 
 // ────────────────────────────────────────────────────────────────────
-// ResultView — 照片 + 詩疊在底部 + 行動列
+// ResultView — 照片 + 詩疊在底部 + 行動列（支援事後公開詩牆與同頁換詩體重寫）
 // ────────────────────────────────────────────────────────────────────
 interface ResultViewProps {
   photo: string;
   poem: string;
+  poemId: string | null;
+  poemStyle: PoemStyleValue;
+  setPoemStyle: (v: PoemStyleValue) => void;
   styleMeta: PoemStyleOption;
   publish: boolean;
+  isPublishing: boolean;
+  onPublishToWall: () => void;
   onBack: () => void;
   onCopy: () => void;
   isCopied: boolean;
-  onRegenerate: () => void;
+  onRegenerate: (nextStyle?: PoemStyleValue) => void;
   isRegenerating: boolean;
+  remaining: number | null;
+  dailyLimit: number | null;
+  turnstileEnabled: boolean;
+  turnstileReady: boolean;
+  setTurnstileToken: (v: string) => void;
+  turnstileResetSignal: number;
+  lastError: string | null;
+  isQuotaError: boolean;
+  onDismissError: () => void;
   onPrint: () => void;
   onFormatDownload: () => void;
   isDownloadGenerating: boolean;
@@ -1332,6 +1552,152 @@ interface ResultViewProps {
 function ResultView(p: ResultViewProps) {
   const isDesktop = useIsDesktop();
   return isDesktop ? <ResultViewDesktop {...p} /> : <ResultViewMobile {...p} />;
+}
+
+/** 結果頁「事後公開到詩牆」按鈕（讓老師看到滿意的詩再分享，暱稱自動去識別化） */
+function PublishAfterCard({
+  poemId,
+  published,
+  isPublishing,
+  onPublish,
+}: {
+  poemId: string | null;
+  published: boolean;
+  isPublishing: boolean;
+  onPublish: () => void;
+}) {
+  if (!poemId && !published) return null;
+  if (published) {
+    return (
+      <div
+        style={{
+          padding: '10px 14px',
+          border: `1px solid ${t.gold}`,
+          background: 'var(--theme-badge-bg)',
+          fontSize: fz(11.5),
+          color: t.goldBright,
+          textAlign: 'center',
+          letterSpacing: 1.5,
+        }}
+      >
+        ✦ 已公開分享至詩牆（作者姓名已自動去識別化）
+      </div>
+    );
+  }
+  return (
+    <OutlineButton onClick={onPublish} disabled={isPublishing} style={{width: '100%'}}>
+      <Sparkles size={15} strokeWidth={1.8} />
+      <span>{isPublishing ? '公開中…' : '喜歡這首？公開分享至詩牆'}</span>
+    </OutlineButton>
+  );
+}
+
+/** 結果頁「換個詩體再寫一首」＋ 內嵌 Turnstile 驗證框（修補結果頁按再寫一首卡死問題） */
+function RegenPanel(p: ResultViewProps) {
+  const limitNum = p.dailyLimit ?? DAILY_LIMIT_FALLBACK;
+  const outOfQuota = p.remaining === 0;
+  const regenDisabled = p.isRegenerating || outOfQuota || !p.turnstileReady;
+
+  return (
+    <div style={{padding: 12, border: `1px solid ${t.panelBorder}`, background: t.panel}}>
+      <div
+        style={{
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'baseline',
+          marginBottom: 8,
+        }}
+      >
+        <span
+          style={{
+            fontFamily: t.italic,
+            fontStyle: 'italic',
+            fontSize: fz(11),
+            color: t.gold,
+            letterSpacing: 1.5,
+          }}
+        >
+          rewrite ⸺ 換個詩體再寫一首
+        </span>
+        {typeof p.remaining === 'number' && (
+          <span style={{fontSize: fz(10.5), color: t.inkMute}}>
+            今日剩餘 {p.remaining} / {limitNum} 首
+          </span>
+        )}
+      </div>
+
+      {/* 精簡詩體快速切換 */}
+      <div style={{display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6, marginBottom: 10}}>
+        {POEM_STYLE_OPTIONS.map(s => {
+          const active = s.value === p.poemStyle;
+          return (
+            <button
+              key={s.value}
+              type="button"
+              onClick={() => p.setPoemStyle(s.value)}
+              style={{
+                padding: '7px 6px',
+                border: `1px solid ${active ? t.gold : 'rgba(141,138,120,0.28)'}`,
+                background: active ? 'rgba(184,154,74,0.14)' : 'transparent',
+                color: active ? t.goldBright : t.inkSoft,
+                fontFamily: t.serif,
+                fontSize: fz(11.5),
+                letterSpacing: 1,
+                cursor: 'pointer',
+                transition: 'all .15s',
+              }}
+            >
+              {s.zh}
+            </button>
+          );
+        })}
+      </div>
+
+      {!outOfQuota && p.turnstileEnabled && (
+        <div style={{marginBottom: 8}}>
+          <TurnstileGate onToken={p.setTurnstileToken} resetSignal={p.turnstileResetSignal} />
+        </div>
+      )}
+
+      {p.lastError && (
+        <div style={{marginBottom: 10}}>
+          <ErrorBanner message={p.lastError} isQuotaError={p.isQuotaError} onDismiss={p.onDismissError} />
+        </div>
+      )}
+
+      {outOfQuota ? (
+        <a
+          href={GEMINI_SKILL_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={() => trackStat('skillClick')}
+          style={{
+            display: 'block',
+            padding: '11px 14px',
+            border: `1px solid ${t.gold}`,
+            background: 'rgba(184,154,74,0.12)',
+            color: t.goldBright,
+            textDecoration: 'none',
+            textAlign: 'center',
+            fontFamily: t.serif,
+            fontSize: fz(12.5),
+            letterSpacing: 1.5,
+            lineHeight: 1.6,
+          }}
+        >
+          今日 {limitNum} 首已用完 · 改用「點亮詩意 Gemini 技能」繼續寫 ↗
+        </a>
+      ) : (
+        <GoldButton onClick={() => p.onRegenerate(p.poemStyle)} disabled={regenDisabled}>
+          {p.isRegenerating
+            ? '重 詠 中 …'
+            : !p.turnstileReady
+            ? '人 機 驗 證 中 …'
+            : `以「${findStyle(p.poemStyle).zh}」再 寫 一 首`}
+        </GoldButton>
+      )}
+    </div>
+  );
 }
 
 // ── 共用子區塊：照片+詩 / 動作群組 / 下載卡 / Tip ──────────────────────
@@ -1551,12 +1917,17 @@ function ResultViewMobile(p: ResultViewProps) {
           </OutlineButton>
         )}
 
-        <GoldButton onClick={p.onRegenerate} disabled={p.isRegenerating} style={{marginTop: 18}}>
-          {p.isRegenerating ? '重 詠 中 …' : '再 寫 一 首'}
-        </GoldButton>
+        <div style={{marginTop: 10}}>
+          <PublishAfterCard
+            poemId={p.poemId}
+            published={p.publish}
+            isPublishing={p.isPublishing}
+            onPublish={p.onPublishToWall}
+          />
+        </div>
 
-        <div style={{marginTop: 22}}>
-          <TipBox />
+        <div style={{marginTop: 16}}>
+          <RegenPanel {...p} />
         </div>
 
         <NightSiteFooter />
@@ -1694,12 +2065,16 @@ function ResultViewDesktop(p: ResultViewProps) {
             </OutlineButton>
           )}
 
-          {/* 主 CTA：再寫一首 */}
-          <GoldButton onClick={p.onRegenerate} disabled={p.isRegenerating} style={{marginTop: 4}}>
-            {p.isRegenerating ? '重 詠 中 …' : '再 寫 一 首'}
-          </GoldButton>
+          {/* 事後公開至詩牆 */}
+          <PublishAfterCard
+            poemId={p.poemId}
+            published={p.publish}
+            isPublishing={p.isPublishing}
+            onPublish={p.onPublishToWall}
+          />
 
-          <TipBox />
+          {/* 換個詩體再寫一首（內含 Turnstile 驗證框） */}
+          <RegenPanel {...p} />
         </div>
       </div>
 
@@ -1777,11 +2152,16 @@ function GeneratingOverlay({
 }) {
   const messages = ['凝視這張照片 ⸺', '收集光與影 ⸺', '為你譜下詩句 ⸺'];
   const [phase, setPhase] = useState(0);
+  const [slowWait, setSlowWait] = useState(false);
   const {theme} = useTheme();
   const isLight = theme === 'light';
   useEffect(() => {
     const id = setInterval(() => setPhase(p => (p + 1) % messages.length), 1200);
-    return () => clearInterval(id);
+    const slowId = setTimeout(() => setSlowWait(true), 10000);
+    return () => {
+      clearInterval(id);
+      clearTimeout(slowId);
+    };
   }, [messages.length]);
 
   return (
@@ -1940,9 +2320,19 @@ function GeneratingOverlay({
             textShadow: isLight ? '0 1px 0 rgba(255,248,220,0.8)' : 'none',
           }}
         >
-          月光緩緩落入字裡行間，
-          <br />
-          請稍候片刻。
+          {slowWait ? (
+            <>
+              AI 正在細細斟酌字句，
+              <br />
+              請再稍候片刻（點左上角可隨時取消）。
+            </>
+          ) : (
+            <>
+              月光緩緩落入字裡行間，
+              <br />
+              請稍候片刻。
+            </>
+          )}
         </div>
 
         <div style={{display: 'flex', gap: 8, marginTop: 32}}>

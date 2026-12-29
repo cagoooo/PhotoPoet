@@ -6,6 +6,7 @@
  */
 import {useEffect, useMemo, useState} from 'react';
 import Link from 'next/link';
+import {useRouter} from 'next/navigation';
 import {
   collection,
   query,
@@ -19,6 +20,8 @@ import {
 } from 'firebase/firestore';
 
 import {firebaseDb, isFirebaseConfigured} from '@/lib/firebase';
+import {maskPublicName} from '@/lib/privacy';
+import {reportClientErrorToBackend, trackStat} from '@/lib/usage-stats';
 import {toast} from '@/hooks/use-toast';
 import {PoemTTSButton} from '@/components/PoemTTSButton';
 
@@ -79,6 +82,7 @@ function formatDate(d: Date | null) {
 }
 
 export default function WallPage() {
+  const router = useRouter();
   const [poems, setPoems] = useState<PublicPoem[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -120,7 +124,9 @@ export default function WallPage() {
       setHasMore(snap.docs.length === PAGE_SIZE);
     } catch (e: any) {
       console.error('[wall] load error', e);
-      setError(e?.message || '無法載入詩牆');
+      const msg = e?.message || '無法載入詩牆';
+      setError(msg);
+      reportClientErrorToBackend({stage: 'wall-load', code: e?.code || 'firestore', message: msg});
     } finally {
       setLoading(false);
     }
@@ -132,10 +138,12 @@ export default function WallPage() {
   }, []);
 
   async function handleCopy(id: string, poem: string, author: string | null) {
-    const fullText = author ? `${poem}\n\n— ${author}` : poem;
+    const maskedAuthor = author ? maskPublicName(author) : null;
+    const fullText = maskedAuthor ? `${poem}\n\n— ${maskedAuthor}` : poem;
     try {
       await navigator.clipboard.writeText(fullText);
       setCopiedId(id);
+      trackStat('copyPoem');
       toast({title: '已複製', description: '詩文已複製到剪貼簿。'});
       setTimeout(() => setCopiedId(prev => (prev === id ? null : prev)), 2000);
     } catch {
@@ -153,7 +161,7 @@ export default function WallPage() {
       <NightShell wide>
         <div style={{position: 'relative', zIndex: 1, padding: '0 var(--gut, 22px) 24px'}}>
           <TopBar
-            onBack={() => (window.location.href = '/')}
+            onBack={() => router.push('/')}
             backLabel="回首頁"
             rightSlot={<ThemeToggle />}
           />
@@ -428,7 +436,7 @@ function WallCard({
         }}
       >
         <span style={{fontSize: fz(10), color: CARD_SOFT, letterSpacing: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap'}}>
-          —— {poem.displayName || '匿名'}
+          —— {maskPublicName(poem.displayName)}
         </span>
         <div style={{display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', minWidth: 0, maxWidth: '100%'}}>
           <button

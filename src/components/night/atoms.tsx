@@ -273,7 +273,7 @@ export function OutlineButton({
       onClick={onClick}
       disabled={disabled}
       style={{
-        background: 'rgba(255, 248, 220, 0.5)',
+        background: 'var(--theme-btn-bg)',
         border: `1px solid ${nightTokens.panelBorder}`,
         color: disabled ? nightTokens.inkMute : nightTokens.ink,
         padding: '11px 16px',
@@ -285,7 +285,7 @@ export function OutlineButton({
         alignItems: 'center',
         justifyContent: 'center',
         gap: 8,
-        boxShadow: '0 8px 18px rgba(62, 43, 24, 0.08)',
+        boxShadow: 'var(--theme-btn-shadow)',
         cursor: disabled ? 'not-allowed' : 'pointer',
         opacity: disabled ? 0.55 : 1,
         transition: 'all .2s',
@@ -294,11 +294,11 @@ export function OutlineButton({
       onMouseEnter={e => {
         if (disabled) return;
         e.currentTarget.style.borderColor = 'var(--theme-gold)';
-        e.currentTarget.style.background = 'rgba(111, 74, 38, 0.12)';
+        e.currentTarget.style.background = 'var(--theme-btn-bg-hover)';
       }}
       onMouseLeave={e => {
         e.currentTarget.style.borderColor = 'var(--theme-panel-border)';
-        e.currentTarget.style.background = 'rgba(255, 248, 220, 0.5)';
+        e.currentTarget.style.background = 'var(--theme-btn-bg)';
       }}
     >
       {children}

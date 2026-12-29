@@ -4,8 +4,10 @@
  * 夜空風 site footer — 取代 SiteFooter 在三個夜空風頁面的視覺
  * Made with ❤️ by 阿凱老師（觸發 skill: akai-author-footer）
  */
+import {useEffect, useState} from 'react';
 import Link from 'next/link';
 import {nightTokens as t, fz} from './atoms';
+import {isStatsEnabled, setStatsEnabled} from '@/lib/usage-stats';
 
 const TEACHER_PAGE = 'https://cagoooo.github.io/Akai/'; // 阿凱老師教育科技創新專區
 const GITHUB_URL = 'https://github.com/cagoooo/PhotoPoet';
@@ -13,6 +15,17 @@ const GITHUB_URL = 'https://github.com/cagoooo/PhotoPoet';
 export function NightSiteFooter() {
   const year = new Date().getFullYear();
   const sha = process.env.NEXT_PUBLIC_BUILD_SHA;
+  const [statsOn, setStatsOn] = useState(true);
+
+  useEffect(() => {
+    setStatsOn(isStatsEnabled());
+  }, []);
+
+  const toggleStats = () => {
+    const next = !statsOn;
+    setStatsEnabled(next);
+    setStatsOn(next);
+  };
   return (
     <footer
       style={{
@@ -72,6 +85,25 @@ export function NightSiteFooter() {
             · build {sha.slice(0, 7)}
           </span>
         )}
+        <span style={{color: t.inkFaint}}> · </span>
+        <button
+          type="button"
+          onClick={toggleStats}
+          title="只回報匿名使用次數與錯誤代碼，不含姓名、照片或詩句；點此可切換"
+          style={{
+            background: 'transparent',
+            border: 0,
+            padding: 0,
+            color: t.inkMute,
+            fontSize: 'inherit',
+            letterSpacing: 'inherit',
+            cursor: 'pointer',
+            textDecoration: 'underline',
+            textUnderlineOffset: 3,
+          }}
+        >
+          匿名統計：{statsOn ? '開啟' : '已關閉'}
+        </button>
       </div>
     </footer>
   );

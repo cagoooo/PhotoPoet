@@ -15,6 +15,7 @@
 import {getApps, initializeApp} from 'firebase-admin/app';
 import {getAuth, type DecodedIdToken} from 'firebase-admin/auth';
 import {getFirestore, FieldValue, type Transaction} from 'firebase-admin/firestore';
+import {maskDisplayName} from './notify-policy';
 
 if (getApps().length === 0) initializeApp();
 
@@ -39,7 +40,7 @@ export interface AuthedUser {
 }
 
 const TZ_OFFSET_MIN = 8 * 60; // Asia/Taipei
-function todayKey(): string {
+export function todayKey(): string {
   const now = new Date(Date.now() + TZ_OFFSET_MIN * 60_000);
   return now.toISOString().slice(0, 10);
 }
@@ -123,9 +124,30 @@ export async function consumeQuota(user: AuthedUser): Promise<QuotaResult> {
   });
 }
 
-/** 每日統計：stats/daily-YYYY-MM-DD = { consumed, blocked, refunded }（只有後端寫，前端規則預設拒絕） */
+/** 每日統計：stats/daily-YYYY-MM-DD = { consumed, blocked, refunded, ... }（只有後端寫） */
 function dailyStatsRef(day: string) {
   return getFirestore().collection('stats').doc(`daily-${day}`);
+}
+
+export type DailyStatCounter =
+  | 'turnstileBlocked'
+  | 'geminiErrors'
+  | 'saveErrors'
+  | 'clientErrors'
+  | 'proxyErrors'
+  | 'publishedAfter';
+
+/** Best-effort 累加每日營運指標，供事後排查流程健康度 */
+export async function recordDailyStat(field: DailyStatCounter): Promise<void> {
+  try {
+    const today = todayKey();
+    await dailyStatsRef(today).set(
+      {date: today, [field]: FieldValue.increment(1)},
+      {merge: true}
+    );
+  } catch (err) {
+    console.warn('[stats] recordDailyStat failed', field, err);
+  }
 }
 
 /**
@@ -170,9 +192,46 @@ export async function savePoem(
     poem,
     style: meta?.style ?? null,
     isPublic,
-    // 公開時才寫 displayName，避免私人詩無故曝光使用者名稱
-    displayName: isPublic ? (meta?.displayName ?? null) : null,
+    // 公開時才寫去識別化後的 displayName，避免公開詩牆露出真實全名
+    displayName: isPublic ? maskDisplayName(meta?.displayName) : null,
     createdAt: FieldValue.serverTimestamp(),
   });
   return ref.id;
+}
+
+const POEM_ID_RX = /^[A-Za-z0-9_-]{8,64}$/;
+
+/** 允許作者在結果頁將自己剛完成的私人詩事後一鍵公開到詩牆（姓名自動去識別化） */
+export async function publishPoemByOwner(
+  uid: string,
+  poemId: string,
+  displayName?: string | null
+): Promise<{ok: true; alreadyPublic: boolean; displayName: string} | {ok: false; status: number; error: string}> {
+  if (!POEM_ID_RX.test(poemId)) {
+    return {ok: false, status: 400, error: '無效的詩作編號'};
+  }
+  const db = getFirestore();
+  const ref = db.collection('poems').doc(poemId);
+  const snap = await ref.get();
+  if (!snap.exists) {
+    return {ok: false, status: 404, error: '找不到這首詩'};
+  }
+  const data = snap.data();
+  if (data?.uid !== uid) {
+    return {ok: false, status: 403, error: '只能公開自己的詩作'};
+  }
+  const masked = maskDisplayName(displayName || data?.displayName);
+  if (data?.isPublic === true) {
+    return {ok: true, alreadyPublic: true, displayName: masked};
+  }
+  await ref.set(
+    {
+      isPublic: true,
+      displayName: masked,
+      publishedAt: FieldValue.serverTimestamp(),
+    },
+    {merge: true}
+  );
+  recordDailyStat('publishedAfter').catch(() => {});
+  return {ok: true, alreadyPublic: false, displayName: masked};
 }

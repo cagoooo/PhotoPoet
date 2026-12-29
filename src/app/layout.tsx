@@ -4,6 +4,7 @@ import {Geist, Geist_Mono} from 'next/font/google';
 import {Noto_Sans_TC, Noto_Serif_TC, Cormorant_Garamond} from 'next/font/google';
 import './globals.css';
 import {ServiceWorkerRegister} from '@/components/ServiceWorkerRegister';
+import {TelemetryInit} from '@/components/TelemetryInit';
 import {ThemeProvider} from '@/components/night/ThemeProvider';
 import {THEME_INLINE_SCRIPT} from '@/lib/theme';
 
@@ -100,10 +101,7 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: [
-    {media: '(prefers-color-scheme: dark)', color: '#06070d'},
-    {media: '(prefers-color-scheme: light)', color: '#efe6d2'},
-  ],
+  themeColor: '#06070d',
   width: 'device-width',
   initialScale: 1,
 };
@@ -114,7 +112,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="zh-Hant" suppressHydrationWarning>
+    <html lang="zh-Hant" data-theme="dark" suppressHydrationWarning>
       <head>
         <meta charSet="UTF-8" />
         {/* 🛡️ App 內建瀏覽器防護：Google OAuth 禁止在 WebView 登入（403 disallowed_useragent）
@@ -200,6 +198,7 @@ export default function RootLayout({
       </head>
       <body className={`${geistSans.variable} ${geistMono.variable} ${notoSansTC.variable} ${notoSerifTC.variable} ${cormorantGaramond.variable} antialiased`}>
         <ThemeProvider>{children}</ThemeProvider>
+        <TelemetryInit />
         <ServiceWorkerRegister />
         <Script
           src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit"

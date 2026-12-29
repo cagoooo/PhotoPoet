@@ -2,13 +2,10 @@
 
 /**
  * 使用指南 modal — 夜空風
- * 對應首頁右上「說明」按鈕觸發、首次造訪自動彈出
+ * 由首頁右上「說明」按鈕開啟，不再自動彈窗遮擋第一眼深色主視覺
  */
-import {useEffect} from 'react';
 import {Dialog, DialogContent, DialogTitle} from '@/components/ui/dialog';
 import {nightTokens as t, GoldButton} from '@/components/night/atoms';
-
-const SEEN_KEY = 'photopoet_guide_seen_v1';
 
 interface UseGuideDialogProps {
   open: boolean;
@@ -48,30 +45,14 @@ const STEPS: {title: string; body: React.ReactNode}[] = [
         詩成後可<span style={{color: t.gold}}>複製文字</span>、
         <span style={{color: t.gold}}>下載長輩圖</span>、
         <span style={{color: t.gold}}>列印 A4</span>、
-        <span style={{color: t.gold}}>手機一鍵分享</span>。歷史在右上「我的詩」。
+        <span style={{color: t.gold}}>手機一鍵分享</span>或事後公開到詩牆。歷史紀錄在「我的詩」。
       </>
     ),
   },
 ];
 
 export function UseGuideDialog({open, onOpenChange}: UseGuideDialogProps) {
-  useEffect(() => {
-    try {
-      if (typeof window === 'undefined') return;
-      const seen = window.localStorage.getItem(SEEN_KEY);
-      if (!seen) {
-        const tid = setTimeout(() => onOpenChange(true), 800);
-        return () => clearTimeout(tid);
-      }
-    } catch {
-      /* 隱私模式可能 throw，忽略 */
-    }
-  }, [onOpenChange]);
-
   const handleClose = () => {
-    try {
-      window.localStorage.setItem(SEEN_KEY, '1');
-    } catch {}
     onOpenChange(false);
   };
 
