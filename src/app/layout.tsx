@@ -5,6 +5,7 @@ import {Noto_Sans_TC, Noto_Serif_TC, Cormorant_Garamond} from 'next/font/google'
 import './globals.css';
 import {ServiceWorkerRegister} from '@/components/ServiceWorkerRegister';
 import {TelemetryInit} from '@/components/TelemetryInit';
+import {BobaSupportProvider} from '@/components/night/NightBobaSupport';
 import {ThemeProvider} from '@/components/night/ThemeProvider';
 import {THEME_INLINE_SCRIPT} from '@/lib/theme';
 
@@ -197,7 +198,9 @@ export default function RootLayout({
         />
       </head>
       <body className={`${geistSans.variable} ${geistMono.variable} ${notoSansTC.variable} ${notoSerifTC.variable} ${cormorantGaramond.variable} antialiased`}>
-        <ThemeProvider>{children}</ThemeProvider>
+        <ThemeProvider>
+          <BobaSupportProvider>{children}</BobaSupportProvider>
+        </ThemeProvider>
         <TelemetryInit />
         <ServiceWorkerRegister />
         <Script

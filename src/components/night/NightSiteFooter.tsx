@@ -7,12 +7,13 @@
 import {useEffect, useState} from 'react';
 import Link from 'next/link';
 import {nightTokens as t, fz} from './atoms';
+import {FooterBobaNote} from './NightBobaSupport';
 import {isStatsEnabled, setStatsEnabled} from '@/lib/usage-stats';
 
 const TEACHER_PAGE = 'https://cagoooo.github.io/Akai/'; // 阿凱老師教育科技創新專區
 const GITHUB_URL = 'https://github.com/cagoooo/PhotoPoet';
 
-export function NightSiteFooter() {
+export function NightSiteFooter({hideBoba = false}: {hideBoba?: boolean}) {
   const year = new Date().getFullYear();
   const sha = process.env.NEXT_PUBLIC_BUILD_SHA;
   const [statsOn, setStatsOn] = useState(true);
@@ -38,6 +39,7 @@ export function NightSiteFooter() {
         lineHeight: 1.9,
       }}
     >
+      {!hideBoba && <FooterBobaNote />}
       <div>
         <span style={{color: t.inkMute}}>made with </span>
         <span style={{color: '#d97a8a'}}>♡</span>

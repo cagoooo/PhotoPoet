@@ -35,6 +35,7 @@ import {
   GlowRule,
 } from '@/components/night/atoms';
 import {NightAuthBar, GEMINI_SKILL_URL} from '@/components/night/NightAuthBar';
+import {ResultBobaCard} from '@/components/night/NightBobaSupport';
 import {NightSiteFooter} from '@/components/night/NightSiteFooter';
 import {ThemeToggle} from '@/components/night/ThemeToggle';
 import {useTheme} from '@/components/night/ThemeProvider';
@@ -1930,7 +1931,11 @@ function ResultViewMobile(p: ResultViewProps) {
           <RegenPanel {...p} />
         </div>
 
-        <NightSiteFooter />
+        <div style={{marginTop: 14}}>
+          <ResultBobaCard />
+        </div>
+
+        <NightSiteFooter hideBoba />
       </div>
     </div>
   );
@@ -2075,10 +2080,13 @@ function ResultViewDesktop(p: ResultViewProps) {
 
           {/* 換個詩體再寫一首（內含 Turnstile 驗證框） */}
           <RegenPanel {...p} />
+
+          {/* 結果頁專屬星夜珍奶心意卡（頁尾同步隱藏重複鈕，嚴守同屏唯一） */}
+          <ResultBobaCard />
         </div>
       </div>
 
-      <NightSiteFooter />
+      <NightSiteFooter hideBoba />
     </div>
   );
 }
