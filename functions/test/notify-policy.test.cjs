@@ -72,3 +72,9 @@ test('Google Chat 卡片包含【點亮詩意 Pro】前綴與絕對網址按鈕'
   assert.ok(raw.includes('https://cagoooo.github.io/PhotoPoet/'));
   assert.ok(raw.includes('https://cagoooo.github.io/Akai/admin'));
 });
+
+test('deletePoemByOwner 拒絕無效 poemId，不誤打資料庫', async () => {
+  const {deletePoemByOwner} = require('../lib/auth-quota');
+  const res = await deletePoemByOwner('uid-1', '../bad');
+  assert.deepEqual(res, {ok: false, status: 400, error: '無效的詩作編號'});
+});

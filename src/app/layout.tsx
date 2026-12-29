@@ -7,6 +7,7 @@ import {ServiceWorkerRegister} from '@/components/ServiceWorkerRegister';
 import {TelemetryInit} from '@/components/TelemetryInit';
 import {BobaSupportProvider} from '@/components/night/NightBobaSupport';
 import {ThemeProvider} from '@/components/night/ThemeProvider';
+import {Toaster} from '@/components/ui/toaster';
 import {THEME_INLINE_SCRIPT} from '@/lib/theme';
 
 const geistSans = Geist({
@@ -45,7 +46,8 @@ const cormorantGaramond = Cormorant_Garamond({
 // 解決「以非同步方式處理新圖像」的 OG image 抓不到問題。
 const SITE_URL =
   process.env.NEXT_PUBLIC_SITE_URL ?? 'https://photopoet-ha364.web.app';
-const OG_IMAGE = `${SITE_URL}/og.png`;
+const ASSET_VER = '753d33b0e4e1';
+const OG_IMAGE = `${SITE_URL}/og.png?v=${ASSET_VER}`;
 // og:url / canonical 必須用「最終 URL」(含 trailing slash) 跟 GitHub Pages 的
 // 301 規範化對齊，否則 FB 會看到 redirect chain 卡住舊 cache。
 const CANONICAL_URL = `${SITE_URL}/`;
@@ -83,10 +85,9 @@ export const metadata: Metadata = {
     images: [OG_IMAGE],
   },
   icons: {
-    // 用 absolute URL 才能在 GitHub Pages（basePath /PhotoPoet）下正確指
-    // 到 /PhotoPoet/icon.png 而不是 root /icon.png（會 404）。
-    icon: [{url: `${SITE_URL}/icon.png`, type: 'image/png', sizes: '512x512'}],
-    apple: [{url: `${SITE_URL}/icon.png`, type: 'image/png', sizes: '512x512'}],
+    // 用 absolute URL + hash query 才能在 GitHub Pages（basePath /PhotoPoet）下正確載入新星夜圖示
+    icon: [{url: `${SITE_URL}/icon.png?v=${ASSET_VER}`, type: 'image/png', sizes: '512x512'}],
+    apple: [{url: `${SITE_URL}/icon.png?v=${ASSET_VER}`, type: 'image/png', sizes: '512x512'}],
   },
   // dev 模式 (NODE_ENV !== 'production') 用本地 path 避免 CORS noise；
   // production build 仍指向 SITE_URL（GitHub Pages / Firebase Hosting 各自指自己 host）
@@ -200,6 +201,7 @@ export default function RootLayout({
       <body className={`${geistSans.variable} ${geistMono.variable} ${notoSansTC.variable} ${notoSerifTC.variable} ${cormorantGaramond.variable} antialiased`}>
         <ThemeProvider>
           <BobaSupportProvider>{children}</BobaSupportProvider>
+          <Toaster />
         </ThemeProvider>
         <TelemetryInit />
         <ServiceWorkerRegister />

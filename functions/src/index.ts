@@ -23,6 +23,7 @@ import {
   refundQuota,
   savePoem,
   publishPoemByOwner,
+  deletePoemByOwner,
   recordDailyStat,
   DAILY_LIMIT,
   QUOTA_EXCEEDED_MESSAGE,
@@ -377,6 +378,59 @@ export const publishPoem = onRequest(
         footerNote: '請檢查 Firestore 權限與連線狀態。',
       });
       res.status(500).json({error: '公開詩作失敗，請稍後再試。'});
+    }
+  }
+);
+
+// ─────────────────────────────────────────────────────────────────
+// deletePoem — 作者在「我的詩」刪除自己寫的詩作
+// ─────────────────────────────────────────────────────────────────
+
+export const deletePoem = onRequest(
+  {
+    secrets: [SMALL_TOOLS_CHAT_WEBHOOK_URL],
+    cors: true,
+    memory: '256MiB',
+    timeoutSeconds: 15,
+    maxInstances: 5,
+  },
+  async (req, res) => {
+    if (req.method === 'OPTIONS') {
+      res.status(204).send('');
+      return;
+    }
+    if (req.method !== 'POST') {
+      res.status(405).json({error: 'Method Not Allowed'});
+      return;
+    }
+
+    const user = await verifyIdToken(req.headers.authorization);
+    if (!user) {
+      res.status(401).json({error: '請先用 Google 帳號登入才能刪除詩作'});
+      return;
+    }
+
+    const poemId = typeof req.body?.poemId === 'string' ? req.body.poemId.trim() : '';
+    try {
+      const result = await deletePoemByOwner(user.uid, poemId);
+      if (!result.ok) {
+        res.status(result.status).json({error: result.error});
+        return;
+      }
+      res.status(200).json({ok: true});
+    } catch (err: any) {
+      console.error('[deletePoem] error', err);
+      recordDailyStat('saveErrors').catch(() => {});
+      await notifyOpsError({
+        status: 'failed',
+        dedupeKey: `delete-poem-error-${todayKeyTaipei()}`,
+        title: '刪除詩作失敗',
+        fields: [
+          {icon: '💬', label: '錯誤', value: String(err?.message || err).slice(0, 220)},
+        ],
+        footerNote: '請檢查 Firestore 權限與連線狀態。',
+      });
+      res.status(500).json({error: '刪除詩作失敗，請稍後再試。'});
     }
   }
 );

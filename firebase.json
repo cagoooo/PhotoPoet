@@ -11,6 +11,7 @@
     "rewrites": [
       { "source": "/api/generate",     "function": { "functionId": "generatePoem",      "region": "asia-east1" } },
       { "source": "/api/publish",      "function": { "functionId": "publishPoem",       "region": "asia-east1" } },
+      { "source": "/api/delete-poem",  "function": { "functionId": "deletePoem",        "region": "asia-east1" } },
       { "source": "/api/client-error", "function": { "functionId": "reportClientError", "region": "asia-east1" } },
       { "source": "/api/proxy",        "function": { "functionId": "proxyImage",        "region": "asia-east1" } }
     ],

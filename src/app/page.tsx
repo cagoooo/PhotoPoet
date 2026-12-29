@@ -3,7 +3,7 @@
 import {useState, useCallback, useRef, useEffect, type CSSProperties} from 'react';
 import Link from 'next/link';
 import {useRouter} from 'next/navigation';
-import {Copy, Printer, Share2, Sparkles} from 'lucide-react';
+import {Copy, Pencil, Printer, RotateCcw, Share2, Sparkles} from 'lucide-react';
 
 import {toast} from '@/hooks/use-toast';
 import {useIsMobile, useIsDesktop} from '@/hooks/use-mobile';
@@ -13,6 +13,7 @@ import {useUsage, todayKeyTaipei} from '@/hooks/useUsage';
 import {TurnstileGate} from '@/components/TurnstileGate';
 import {UseGuideDialog} from '@/components/UseGuideDialog';
 import {PoemTTSButton} from '@/components/PoemTTSButton';
+import {ShareLinkButton} from '@/components/ShareLinkButton';
 
 import {compressImage, ImageCompressError} from '@/lib/compress-image';
 import {
@@ -96,6 +97,10 @@ export default function Home() {
   // ─── 後端 / 業務狀態（保留原邏輯）─────────────────────────────────
   const [photo, setPhoto] = useState<string | null>(null);
   const [poem, setPoem] = useState<string>('');
+  const [originalPoem, setOriginalPoem] = useState<string>('');
+  const [customAuthor, setCustomAuthor] = useState<string>('');
+  const [formatPreviewUrl, setFormatPreviewUrl] = useState<string | null>(null);
+  const [canNativeShare, setCanNativeShare] = useState(false);
   const [url, setUrl] = useState('');
   const [isGenerating, setIsGenerating] = useState(false);
   const [isCopied, setIsCopied] = useState(false);
@@ -184,13 +189,81 @@ export default function Home() {
     setWelcomedUid(user.uid);
   }, [user, usage, welcomedUid]);
 
-  // 強制 viewport（LINE／FB 內建瀏覽器防護已移到 layout.tsx 的 <head>）
+  // 強制 viewport + 偵測原生分享支援（避免 SSR hydration mismatch）
   useEffect(() => {
     const viewportMeta = document.querySelector('meta[name="viewport"]');
     if (viewportMeta) {
       viewportMeta.setAttribute('content', 'width=device-width, initial-scale=1.0');
     }
+    setCanNativeShare(typeof navigator !== 'undefined' && typeof navigator.share === 'function');
   }, []);
+
+  // 電腦版 Ctrl+V 直接貼上剪貼簿截圖（僅在首頁且未聚焦輸入框時處理圖片）
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onPaste = async (e: ClipboardEvent) => {
+      if (isGenerating || isRegenerating || poem) return;
+      const target = e.target as HTMLElement | null;
+      const isTyping =
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      let imageFile: File | null = null;
+      for (let i = 0; i < items.length; i++) {
+        if (items[i].type.startsWith('image/')) {
+          imageFile = items[i].getAsFile();
+          break;
+        }
+      }
+      if (!imageFile) return;
+      if (isTyping) e.preventDefault();
+      try {
+        const dataUrl = await compressImage(imageFile);
+        setPhoto(dataUrl);
+        setPoem('');
+        setOriginalPoem('');
+        setPoemId(null);
+        setIsPublished(false);
+        setLastError(null);
+        setIsQuotaError(false);
+        trackStat('photoAdd');
+        toast({title: '已貼上剪貼簿照片 ✦', description: '選好詩體就能直接提筆賦詩'});
+      } catch (err: any) {
+        const code = err instanceof ImageCompressError ? err.code : 'image-compress-fail';
+        trackStatFail('photoReject', code, false);
+        toast({title: '無法處理貼上的圖片', description: err?.message || '請換一張 JPG / PNG 照片再試'});
+      }
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [isGenerating, isRegenerating, poem]);
+
+  // 結果頁：切換 7 種版型 / 主題 / 微調詩句署名時，debounce 產出真實縮圖預覽
+  useEffect(() => {
+    if (!photo || !poem || isGenerating || isRegenerating) {
+      setFormatPreviewUrl(null);
+      return;
+    }
+    let cancelled = false;
+    const tid = setTimeout(() => {
+      renderPoemImage(photo, poem, downloadFormat, {
+        isMobile,
+        theme,
+        author: customAuthor,
+      })
+        .then(dataUrl => {
+          if (!cancelled) setFormatPreviewUrl(dataUrl);
+        })
+        .catch(() => {
+          if (!cancelled) setFormatPreviewUrl(null);
+        });
+    }, 220);
+    return () => {
+      cancelled = true;
+      clearTimeout(tid);
+    };
+  }, [photo, poem, downloadFormat, isMobile, theme, customAuthor, isGenerating, isRegenerating]);
 
   // ─── 圖片載入 ─────────────────────────────────────────────────────
   const handleFileChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -398,7 +471,9 @@ export default function Home() {
         throw new Error(errorMessage);
       }
       const data = await response.json();
-      setPoem(normalizePoemTextForStyle(data.poem, findStyle(targetStyle)));
+      const normalized = normalizePoemTextForStyle(data.poem, findStyle(targetStyle));
+      setPoem(normalized);
+      setOriginalPoem(normalized);
       setPoemId(typeof data.poemId === 'string' ? data.poemId : null);
       setIsPublished(publishToWall);
       if (typeof data.remaining === 'number') setRemaining(data.remaining);
@@ -479,10 +554,10 @@ export default function Home() {
     }
   }, [poemId, isPublished, isPublishing, user, getIdToken, API_BASE]);
 
-  // ─── 下載 / 列印 / 分享 ───────────────────────────────────────────
+  // ─── 下載 / 列印 / 分享或複製圖卡 ──────────────────────────────────
   const handleFormatDownload = useCallback(async () => {
     if (!photo || !poem) {
-      toast({title: '錯誤！', description: '請先上傳照片並生成詩詞。'});
+      toast({title: '錯誤！', description: '請先上傳照片並生成詩詞'});
       return;
     }
     setIsDownloadGenerating(true);
@@ -490,120 +565,139 @@ export default function Home() {
       const dataUrl = await renderPoemImage(photo, poem, downloadFormat, {
         isMobile,
         theme,
+        author: customAuthor,
       });
       triggerDownload(dataUrl, FORMAT_FILENAMES[downloadFormat]);
       trackStat('downloadImg');
       toast({
-        title: '下載成功！',
-        description: `已產出${FORMAT_LABELS[downloadFormat].replace(/^[\p{Emoji}\s]+/u, '')}版型。`,
+        title: '下載成功 ✦',
+        description: `已產出${FORMAT_LABELS[downloadFormat].replace(/^[\p{Emoji}\s]+/u, '')}版型`,
       });
     } catch (err: any) {
       console.error(err);
-      const msg = err?.message || '產出圖片失敗。';
+      const msg = err?.message || '產出圖片失敗';
       trackStatFail('poemFail', 'download-fail', false);
       reportClientErrorToBackend({stage: 'download-image', code: 'download-fail', message: msg});
       toast({title: '下載失敗', description: msg});
     } finally {
       setIsDownloadGenerating(false);
     }
-  }, [photo, poem, downloadFormat, isMobile, theme]);
+  }, [photo, poem, downloadFormat, isMobile, theme, customAuthor]);
 
   const handlePrint = () => {
     if (!photo || !poem) {
-      toast({title: '錯誤！', description: '請先上傳照片並生成詩詞。'});
+      toast({title: '錯誤！', description: '請先上傳照片並生成詩詞'});
       return;
     }
     trackStat('printPoem');
     window.print();
   };
 
-  // 用於 navigator.share 的內嵌詩圖（保留舊 canvas 算法以維持手機分享相容）
-  const generateEmbedImageDataUrl = useCallback(async () => {
-    if (!photo || !poem) {
-      toast({title: '錯誤！', description: '請先上傳照片並生成詩詞。'});
-      return null;
-    }
-    const canvas = document.createElement('canvas');
-    const ctx = canvas.getContext('2d');
-    if (!ctx) {
-      toast({title: '錯誤！', description: '無法建立畫布。'});
-      return null;
-    }
-    const image = new window.Image();
-    image.src = photo;
-    await new Promise((resolve, reject) => {
-      image.onload = () => resolve(null);
-      image.onerror = () => reject(new Error('Failed to load image'));
+  /** 把指定版型的 dataURL 轉為 PNG Blob，供手機原生分享與桌機剪貼簿貼進 LINE 使用 */
+  const renderCurrentCardPngBlob = useCallback(async () => {
+    if (!photo || !poem) return null;
+    const dataUrl = await renderPoemImage(photo, poem, downloadFormat, {
+      isMobile,
+      theme,
+      author: customAuthor,
     });
-    const canvasWidth = image.width;
-    const canvasHeight = image.height;
-    canvas.width = canvasWidth;
-    canvas.height = canvasHeight;
-    ctx.drawImage(image, 0, 0, canvasWidth, canvasHeight);
-    const fontSize = Math.max(20, Math.min(canvasWidth / 18, canvasHeight / 18));
-    ctx.font = `bold ${fontSize}px Arial`;
-    ctx.textAlign = 'right';
-    ctx.textBaseline = 'bottom';
-    const lines = poemLinesForDisplay(poem);
-    const lineHeight = fontSize * 1.2;
-    let y = canvasHeight - 10;
-    const poemColors = ['#ef5350', '#f48fb1', '#7e57c2', '#2196f3', '#26a69a', '#43a047', '#D97706', '#f9a825'];
-    ctx.font = `bold ${fontSize}px Arial`;
-    ctx.lineWidth = isMobile ? 12 : 8;
-    ctx.strokeStyle = 'white';
-    for (let i = lines.length - 1; i >= 0; i--) {
-      ctx.fillStyle = poemColors[i % poemColors.length];
-      ctx.strokeText(lines[i], canvasWidth - 10, y);
-      ctx.fillText(lines[i], canvasWidth - 10, y);
-      y -= lineHeight;
-    }
-    return canvas.toDataURL('image/jpeg', isMobile ? 0.7 : 0.9);
-  }, [photo, poem, isMobile]);
+    const rawBlob = await (await fetch(dataUrl)).blob();
+    if (rawBlob.type === 'image/png') return rawBlob;
+    // embed 版型輸出為 JPEG，轉成 PNG 以符合 ClipboardItem('image/png') 規範
+    const img = new window.Image();
+    img.src = dataUrl;
+    await new Promise((resolve, reject) => {
+      img.onload = () => resolve(null);
+      img.onerror = () => reject(new Error('圖片轉換失敗'));
+    });
+    const canvas = document.createElement('canvas');
+    canvas.width = img.width;
+    canvas.height = img.height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return rawBlob;
+    ctx.drawImage(img, 0, 0);
+    return await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob(b => (b ? resolve(b) : reject(new Error('轉存 PNG 失敗'))), 'image/png');
+    });
+  }, [photo, poem, downloadFormat, isMobile, theme, customAuthor]);
 
   const handleShare = useCallback(async () => {
-    if (!navigator.share) {
-      toast({title: '分享失敗！', description: '分享功能僅支援行動裝置瀏覽器。'});
+    if (!photo || !poem) {
+      toast({title: '錯誤！', description: '請先上傳照片並生成詩詞'});
       return;
     }
     setIsEmbedGenerating(true);
     try {
-      const dataURL = await generateEmbedImageDataUrl();
-      if (dataURL) {
-        const blob = await (await fetch(dataURL)).blob();
-        const file = new File([blob], 'poem_image.png', {type: 'image/png'});
-        await navigator.share({files: [file], title: '我的 AI 詩詞圖片'});
+      const pngBlob = await renderCurrentCardPngBlob();
+      if (!pngBlob) return;
+      const filename = FORMAT_FILENAMES[downloadFormat].replace(/\.jpg$/, '.png');
+      const file = new File([pngBlob], filename, {type: 'image/png'});
+
+      if (
+        typeof navigator !== 'undefined' &&
+        typeof navigator.share === 'function' &&
+        (!navigator.canShare || navigator.canShare({files: [file]}))
+      ) {
+        await navigator.share({files: [file], title: '點亮詩意 Pro · 我的詩詞圖卡'});
         trackStat('sharePoem');
-        toast({title: '分享成功！', description: '圖片已成功分享！'});
+        toast({title: '分享成功 ✦', description: '已分享目前所選的詩詞版型'});
+        return;
       }
+
+      // 桌機瀏覽器：直接把圖卡複製到剪貼簿，老師可到 LINE 電腦版按 Ctrl+V 貼出
+      if (
+        typeof navigator !== 'undefined' &&
+        navigator.clipboard &&
+        'write' in navigator.clipboard &&
+        typeof ClipboardItem !== 'undefined'
+      ) {
+        await navigator.clipboard.write([new ClipboardItem({'image/png': pngBlob})]);
+        trackStat('sharePoem');
+        toast({
+          title: '已複製圖卡到剪貼簿 ✦',
+          description: '可直接到 LINE 或簡報按 Ctrl+V 貼上這張詩詞長輩圖',
+        });
+        return;
+      }
+
+      // 備援：自動下載
+      const fallbackUrl = URL.createObjectURL(pngBlob);
+      triggerDownload(fallbackUrl, filename);
+      setTimeout(() => URL.revokeObjectURL(fallbackUrl), 2000);
+      trackStat('downloadImg');
+      toast({title: '已改為下載圖卡', description: '此瀏覽器不支援直接分享，已為您下載檔案'});
     } catch (err: any) {
       if (err?.name !== 'AbortError') {
         trackStatFail('poemFail', 'share-fail', false);
-        toast({title: '分享失敗！', description: '分享圖片時發生錯誤。'});
+        toast({title: '分享失敗', description: err?.message || '分享或複製圖片時發生錯誤'});
       }
     } finally {
       setIsEmbedGenerating(false);
     }
-  }, [generateEmbedImageDataUrl]);
+  }, [photo, poem, downloadFormat, renderCurrentCardPngBlob]);
 
   const handleCopy = () => {
     if (!poem) return;
+    const trimmedAuthor = customAuthor.trim();
+    const textToCopy = trimmedAuthor ? `${poem}\n\n— ${trimmedAuthor}` : poem;
     navigator.clipboard
-      .writeText(poem)
+      .writeText(textToCopy)
       .then(() => {
         setIsCopied(true);
         trackStat('copyPoem');
-        toast({title: '已複製！', description: '完整詩句已複製到剪貼簿。'});
+        toast({title: '已複製 ✦', description: '完整詩句已複製到剪貼簿'});
         setTimeout(() => setIsCopied(false), 2000);
       })
       .catch(err => {
         console.error('clipboard fail', err);
-        toast({title: '複製失敗！', description: '請手動選取複製。'});
+        toast({title: '複製失敗', description: '請手動選取複製'});
       });
   };
 
   const handleClearPhoto = () => {
     setPhoto(null);
     setPoem('');
+    setOriginalPoem('');
     setPoemId(null);
     setIsPublished(false);
     setLastError(null);
@@ -612,6 +706,7 @@ export default function Home() {
 
   const handleBackFromResult = () => {
     setPoem('');
+    setOriginalPoem('');
     setLastError(null);
     setIsQuotaError(false);
   };
@@ -651,6 +746,12 @@ export default function Home() {
             <ResultView
               photo={photo!}
               poem={poem}
+              onPoemChange={setPoem}
+              originalPoem={originalPoem}
+              customAuthor={customAuthor}
+              onCustomAuthorChange={setCustomAuthor}
+              formatPreviewUrl={formatPreviewUrl}
+              canNativeShare={canNativeShare}
               poemId={poemId}
               poemStyle={poemStyle}
               setPoemStyle={setPoemStyle}
@@ -752,7 +853,9 @@ export default function Home() {
               ))}
             </div>
             <div className="poem-print-divider" data-deco="✦" />
-            {user?.displayName && <div className="poem-print-author">— {user.displayName} —</div>}
+            {(customAuthor.trim() || user?.displayName) && (
+              <div className="poem-print-author">— {customAuthor.trim() || user?.displayName} —</div>
+            )}
             <div className="poem-print-footer">
               <div className="poem-print-footer-brand">PhotoPoet Pro · 點亮詩意</div>
               <div className="poem-print-footer-meta">
@@ -1016,9 +1119,10 @@ function HomeViewMobile(p: HomeViewProps) {
       <TopBar
         rightSlot={
           <>
-            <Link href="/wall" style={{color: t.inkSoft, textDecoration: 'none', cursor: 'pointer'}}>
+            <Link href="/wall" prefetch={false} style={{color: t.inkSoft, textDecoration: 'none', cursor: 'pointer'}}>
               詩牆
             </Link>
+            <ShareLinkButton variant="topbar" />
             <span onClick={p.onShowGuide} style={{cursor: 'pointer'}}>
               說明
             </span>
@@ -1123,9 +1227,10 @@ function HomeViewDesktop(p: HomeViewProps) {
       <TopBar
         rightSlot={
           <>
-            <Link href="/wall" style={{color: t.inkSoft, textDecoration: 'none', cursor: 'pointer'}}>
+            <Link href="/wall" prefetch={false} style={{color: t.inkSoft, textDecoration: 'none', cursor: 'pointer'}}>
               詩牆
             </Link>
+            <ShareLinkButton variant="topbar" />
             <span onClick={p.onShowGuide} style={{cursor: 'pointer'}}>
               說明
             </span>
@@ -1354,7 +1459,7 @@ function UploadEmpty(props: {
           </span>
           <span style={{fontSize: fz(17), letterSpacing: 4}}>從相簿選擇照片</span>
           <span style={{fontSize: fz(12), color: t.inkMute, letterSpacing: 1.5}}>
-            或直接把照片拖曳到這裡 · JPG / PNG
+            拖曳照片至此 · 或直接按 Ctrl+V 貼上截圖 · JPG / PNG
           </span>
         </button>
       ) : (
@@ -1519,6 +1624,12 @@ function PhotoPreview({photo, onClear}: {photo: string; onClear: () => void}) {
 interface ResultViewProps {
   photo: string;
   poem: string;
+  onPoemChange: (v: string) => void;
+  originalPoem: string;
+  customAuthor: string;
+  onCustomAuthorChange: (v: string) => void;
+  formatPreviewUrl: string | null;
+  canNativeShare: boolean;
   poemId: string | null;
   poemStyle: PoemStyleValue;
   setPoemStyle: (v: PoemStyleValue) => void;
@@ -1701,19 +1812,146 @@ function RegenPanel(p: ResultViewProps) {
   );
 }
 
-// ── 共用子區塊：照片+詩 / 動作群組 / 下載卡 / Tip ──────────────────────
+/** 結果頁「微調詩句與落款署名」折疊卡片（修改即時反映於預覽、下載、分享與列印） */
+function EditPoemCard({
+  poem,
+  onPoemChange,
+  originalPoem,
+  customAuthor,
+  onCustomAuthorChange,
+}: {
+  poem: string;
+  onPoemChange: (v: string) => void;
+  originalPoem: string;
+  customAuthor: string;
+  onCustomAuthorChange: (v: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const modified = originalPoem && poem !== originalPoem;
+  return (
+    <div style={{border: `1px solid ${t.panelBorder}`, background: t.panel}}>
+      <button
+        type="button"
+        onClick={() => setOpen(v => !v)}
+        style={{
+          width: '100%',
+          padding: '10px 12px',
+          background: 'transparent',
+          border: 0,
+          color: t.ink,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          cursor: 'pointer',
+          fontFamily: t.serif,
+          fontSize: fz(12),
+          letterSpacing: 1.5,
+        }}
+      >
+        <span style={{display: 'inline-flex', alignItems: 'center', gap: 7, color: t.goldBright}}>
+          <Pencil size={14} strokeWidth={1.8} />
+          <span>微調詩句與落款署名</span>
+        </span>
+        <span style={{fontSize: fz(11), color: t.inkMute}}>
+          {open ? '收合 ▴' : customAuthor.trim() || modified ? '已調整 ▾' : '展開 ▾'}
+        </span>
+      </button>
+
+      {open && (
+        <div
+          style={{
+            padding: '0 12px 12px',
+            borderTop: `1px solid ${t.divider}`,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 10,
+            paddingTop: 10,
+          }}
+        >
+          <div>
+            <div style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4}}>
+              <label style={{fontSize: fz(11), color: t.inkSoft}}>詩句內容（改完立即同步圖卡）</label>
+              {modified && (
+                <button
+                  type="button"
+                  onClick={() => onPoemChange(originalPoem)}
+                  style={{
+                    background: 'transparent',
+                    border: 0,
+                    padding: 0,
+                    color: t.gold,
+                    fontSize: fz(11),
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 4,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <RotateCcw size={12} />
+                  <span>還原 AI 原詩</span>
+                </button>
+              )}
+            </div>
+            <textarea
+              value={poem}
+              onChange={e => onPoemChange(e.target.value)}
+              rows={4}
+              style={{
+                width: '100%',
+                background: t.bgSoft,
+                color: t.ink,
+                border: `1px solid ${t.panelBorder}`,
+                padding: '8px 10px',
+                fontFamily: t.serif,
+                fontSize: fz(13),
+                lineHeight: 1.7,
+                outline: 'none',
+                resize: 'vertical',
+              }}
+            />
+          </div>
+          <div>
+            <label style={{display: 'block', fontSize: fz(11), color: t.inkSoft, marginBottom: 4}}>
+              落款署名（選填，例：阿凱老師、五年甲班 敬賀）
+            </label>
+            <input
+              type="text"
+              value={customAuthor}
+              onChange={e => onCustomAuthorChange(e.target.value.slice(0, 32))}
+              placeholder="空白則不加署名"
+              style={{
+                width: '100%',
+                background: t.bgSoft,
+                color: t.ink,
+                border: `1px solid ${t.panelBorder}`,
+                padding: '8px 10px',
+                fontFamily: t.serif,
+                fontSize: fz(12.5),
+                outline: 'none',
+              }}
+            />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ── 共用子區塊：照片+詩 / 動作群組 / 下載卡 ───────────────────────────
 function PoemPhotoFrame({
   photo,
   lines,
   vertical,
   formZh,
   aspectRatio,
+  author,
 }: {
   photo: string;
   lines: string[];
   vertical: boolean;
   formZh: string;
   aspectRatio: string;
+  author?: string;
 }) {
   return (
     <div
@@ -1760,7 +1998,7 @@ function PoemPhotoFrame({
       >
         {formZh}
       </div>
-      <PoemReveal lines={lines} vertical={vertical} />
+      <PoemReveal lines={lines} vertical={vertical} author={author} />
     </div>
   );
 }
@@ -1768,11 +2006,13 @@ function PoemPhotoFrame({
 function DownloadCard({
   format,
   setFormat,
+  previewUrl,
   onDownload,
   isGenerating,
 }: {
   format: PoemFormat;
   setFormat: (v: PoemFormat) => void;
+  previewUrl: string | null;
   onDownload: () => void;
   isGenerating: boolean;
 }) {
@@ -1788,7 +2028,7 @@ function DownloadCard({
           marginBottom: 8,
         }}
       >
-        download as ⸺
+        download as ⸺ 選擇版型與即時預覽
       </div>
       <select
         value={format}
@@ -1812,7 +2052,34 @@ function DownloadCard({
           </option>
         ))}
       </select>
-      <OutlineButton onClick={onDownload} disabled={isGenerating} style={{width: '100%', marginTop: 8}}>
+      {previewUrl && (
+        <div
+          style={{
+            marginTop: 10,
+            padding: 8,
+            border: `1px solid ${t.divider}`,
+            background: 'rgba(0,0,0,0.22)',
+            display: 'flex',
+            justifyContent: 'center',
+            alignItems: 'center',
+          }}
+        >
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={previewUrl}
+            alt="所選版型即時預覽"
+            style={{
+              maxWidth: '100%',
+              maxHeight: 220,
+              width: 'auto',
+              height: 'auto',
+              objectFit: 'contain',
+              display: 'block',
+            }}
+          />
+        </div>
+      )}
+      <OutlineButton onClick={onDownload} disabled={isGenerating} style={{width: '100%', marginTop: 10}}>
         {isGenerating ? '產出中…' : '下載這個版型 ↓'}
       </OutlineButton>
     </div>
@@ -1882,6 +2149,7 @@ function ResultViewMobile(p: ResultViewProps) {
             vertical={p.styleMeta.vertical}
             formZh={p.styleMeta.zh}
             aspectRatio="4/5"
+            author={p.customAuthor}
           />
         </div>
 
@@ -1889,7 +2157,17 @@ function ResultViewMobile(p: ResultViewProps) {
           <ResultMetaRow dateStr={dateStr} publish={p.publish} />
         </div>
 
-        <div style={{display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginTop: 14}}>
+        <div style={{marginTop: 12}}>
+          <EditPoemCard
+            poem={p.poem}
+            onPoemChange={p.onPoemChange}
+            originalPoem={p.originalPoem}
+            customAuthor={p.customAuthor}
+            onCustomAuthorChange={p.onCustomAuthorChange}
+          />
+        </div>
+
+        <div style={{display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginTop: 12}}>
           <OutlineButton onClick={p.onCopy}>
             <Copy size={16} strokeWidth={1.8} />
             <span>{p.isCopied ? '已複製' : '複製詩句'}</span>
@@ -1906,17 +2184,22 @@ function ResultViewMobile(p: ResultViewProps) {
           <DownloadCard
             format={p.downloadFormat}
             setFormat={p.setDownloadFormat}
+            previewUrl={p.formatPreviewUrl}
             onDownload={p.onFormatDownload}
             isGenerating={p.isDownloadGenerating}
           />
         </div>
 
-        {typeof navigator !== 'undefined' && (
-          <OutlineButton onClick={p.onShare} disabled={p.isEmbedGenerating} style={{width: '100%', marginTop: 10}}>
-            <Share2 size={16} strokeWidth={1.8} />
-            <span>{p.isEmbedGenerating ? '產出中…' : '分享長輩圖'}</span>
-          </OutlineButton>
-        )}
+        <OutlineButton onClick={p.onShare} disabled={p.isEmbedGenerating} style={{width: '100%', marginTop: 10}}>
+          <Share2 size={16} strokeWidth={1.8} />
+          <span>
+            {p.isEmbedGenerating
+              ? '產出中…'
+              : p.canNativeShare
+              ? '分享這個版型圖卡'
+              : '複製圖卡貼進 LINE'}
+          </span>
+        </OutlineButton>
 
         <div style={{marginTop: 10}}>
           <PublishAfterCard
@@ -2022,6 +2305,7 @@ function ResultViewDesktop(p: ResultViewProps) {
             vertical={p.styleMeta.vertical}
             formZh={p.styleMeta.zh}
             aspectRatio="4/5"
+            author={p.customAuthor}
           />
         </div>
 
@@ -2039,6 +2323,15 @@ function ResultViewDesktop(p: ResultViewProps) {
             ⸺ actions
           </div>
 
+          {/* 微調詩句與署名 */}
+          <EditPoemCard
+            poem={p.poem}
+            onPoemChange={p.onPoemChange}
+            originalPoem={p.originalPoem}
+            customAuthor={p.customAuthor}
+            onCustomAuthorChange={p.onCustomAuthorChange}
+          />
+
           {/* 複製 / 列印 */}
           <div style={{display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8}}>
             <OutlineButton onClick={p.onCopy}>
@@ -2054,21 +2347,26 @@ function ResultViewDesktop(p: ResultViewProps) {
           {/* TTS */}
           <div>{p.poemTTS}</div>
 
-          {/* 下載卡 */}
+          {/* 下載卡（含即時版型縮圖預覽） */}
           <DownloadCard
             format={p.downloadFormat}
             setFormat={p.setDownloadFormat}
+            previewUrl={p.formatPreviewUrl}
             onDownload={p.onFormatDownload}
             isGenerating={p.isDownloadGenerating}
           />
 
-          {/* 分享（行動裝置才會生效，桌面 navigator.share 通常無效；保留按鈕但設提示） */}
-          {typeof navigator !== 'undefined' && (
-            <OutlineButton onClick={p.onShare} disabled={p.isEmbedGenerating} style={{width: '100%'}}>
-              <Share2 size={16} strokeWidth={1.8} />
-              <span>{p.isEmbedGenerating ? '產出中…' : '分享長輩圖'}</span>
-            </OutlineButton>
-          )}
+          {/* 同步目前版型：手機原生分享／桌機一鍵複製圖卡貼進 LINE */}
+          <OutlineButton onClick={p.onShare} disabled={p.isEmbedGenerating} style={{width: '100%'}}>
+            <Share2 size={16} strokeWidth={1.8} />
+            <span>
+              {p.isEmbedGenerating
+                ? '產出中…'
+                : p.canNativeShare
+                ? '分享這個版型圖卡'
+                : '複製圖卡貼進 LINE'}
+            </span>
+          </OutlineButton>
 
           {/* 事後公開至詩牆 */}
           <PublishAfterCard
@@ -2092,8 +2390,9 @@ function ResultViewDesktop(p: ResultViewProps) {
 }
 
 /** 詩句逐字 inkRise reveal；vertical=true 用直書（從右到左） */
-function PoemReveal({lines, vertical}: {lines: string[]; vertical: boolean}) {
+function PoemReveal({lines, vertical, author}: {lines: string[]; vertical: boolean; author?: string}) {
   let totalDelay = 0;
+  const trimmedAuthor = (author || '').trim();
   return (
     <div
       style={{
@@ -2142,6 +2441,22 @@ function PoemReveal({lines, vertical}: {lines: string[]; vertical: boolean}) {
           </div>
         );
       })}
+      {trimmedAuthor && (
+        <div
+          style={{
+            writingMode: vertical ? 'vertical-rl' : 'horizontal-tb',
+            fontFamily: t.serif,
+            fontSize: fz(13),
+            color: '#f0e4b8',
+            letterSpacing: vertical ? 4 : 2,
+            marginTop: vertical ? 0 : 6,
+            opacity: 0.9,
+            textShadow: '0 1px 6px rgba(0,0,0,0.7)',
+          }}
+        >
+          — {trimmedAuthor}
+        </div>
+      )}
     </div>
   );
 }

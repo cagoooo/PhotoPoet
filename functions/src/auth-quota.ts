@@ -235,3 +235,24 @@ export async function publishPoemByOwner(
   recordDailyStat('publishedAfter').catch(() => {});
   return {ok: true, alreadyPublic: false, displayName: masked};
 }
+
+/** 允許作者在「我的詩」刪除自己的詩作（不可刪除他人的詩） */
+export async function deletePoemByOwner(
+  uid: string,
+  poemId: string
+): Promise<{ok: true} | {ok: false; status: number; error: string}> {
+  if (!POEM_ID_RX.test(poemId)) {
+    return {ok: false, status: 400, error: '無效的詩作編號'};
+  }
+  const db = getFirestore();
+  const ref = db.collection('poems').doc(poemId);
+  const snap = await ref.get();
+  if (!snap.exists) {
+    return {ok: false, status: 404, error: '找不到這首詩'};
+  }
+  if (snap.data()?.uid !== uid) {
+    return {ok: false, status: 403, error: '只能刪除自己的詩作'};
+  }
+  await ref.delete();
+  return {ok: true};
+}

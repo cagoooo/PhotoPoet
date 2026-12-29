@@ -184,6 +184,7 @@ export function NightAuthBar({remaining, dailyLimit}: NightAuthBarProps) {
       </div>
       <Link
         href="/history"
+        prefetch={false}
         style={{
           fontSize: fz(11.5),
           color: t.gold,

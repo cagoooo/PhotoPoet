@@ -92,6 +92,12 @@ interface RenderOptions {
   isMobile?: boolean;
   /** 主題；預設 dark */
   theme?: ThemeName;
+  /** 可選的自訂落款署名（例：阿凱老師、五年甲班 敬賀） */
+  author?: string;
+}
+
+function cleanAuthor(author?: string): string {
+  return String(author || '').trim().slice(0, 32);
 }
 
 function poemLines(poem: string): string[] {
@@ -110,21 +116,22 @@ export async function renderPoemImage(
 ): Promise<string> {
   const img = await loadImage(photoDataUrl);
   const palette = PALETTES[opts.theme || 'dark'];
+  const author = cleanAuthor(opts.author);
   switch (format) {
     case 'embed':
-      return renderEmbed(img, poem, palette, opts);
+      return renderEmbed(img, poem, palette, {...opts, author});
     case 'sidebar':
-      return renderSidebar(img, poem, palette);
+      return renderSidebar(img, poem, palette, author);
     case 'story':
-      return renderStory(img, poem, palette);
+      return renderStory(img, poem, palette, author);
     case 'wallpaper':
-      return renderWallpaper(img, poem, palette);
+      return renderWallpaper(img, poem, palette, author);
     case 'square':
-      return renderSquare(img, poem, palette, 1080);
+      return renderSquare(img, poem, palette, 1080, author);
     case 'line-square':
-      return renderSquare(img, poem, palette, 1040);
+      return renderSquare(img, poem, palette, 1040, author);
     case 'postcard':
-      return renderPostcard(img, poem, palette);
+      return renderPostcard(img, poem, palette, author);
     default:
       throw new Error(`未知版型 ${format}`);
   }
@@ -448,7 +455,9 @@ function renderEmbed(
   }
 
   const textRight = img.width - padding;
-  const textBottom = img.height - padding * 0.75;
+  const authorText = cleanAuthor(opts.author);
+  const authorSpace = authorText ? Math.round(fontSize * 1.15) : 0;
+  const textBottom = img.height - padding * 0.75 - authorSpace;
   const textTop = textBottom - lines.length * lineHeight - fontSize * 0.15;
   const panelLeft = Math.max(padding, textRight - maxTextWidth - padding * 0.8);
   const panelTop = Math.max(0, textTop - padding * 0.7);
@@ -483,6 +492,15 @@ function renderEmbed(
     ctx.fillText(lines[i], textRight, y);
     y -= lineHeight;
   }
+  if (authorText) {
+    const authorSize = Math.max(16, Math.round(fontSize * 0.68));
+    ctx.font = `600 ${authorSize}px ${SERIF_STACK}`;
+    ctx.lineWidth = Math.max(3, authorSize * 0.16);
+    ctx.fillStyle = '#f0e4b8';
+    const ay = img.height - padding * 0.65;
+    ctx.strokeText(`— ${authorText}`, textRight, ay);
+    ctx.fillText(`— ${authorText}`, textRight, ay);
+  }
   ctx.shadowColor = 'transparent';
 
   // 右下小印章
@@ -500,7 +518,7 @@ function renderEmbed(
 // ────────────────────────────────────────────────────────────────────
 // 2) sidebar — 1200×600，圖左詩右
 // ────────────────────────────────────────────────────────────────────
-function renderSidebar(img: HTMLImageElement, poem: string, palette: CardPalette): string {
+function renderSidebar(img: HTMLImageElement, poem: string, palette: CardPalette, author = ''): string {
   const W = 1200;
   const H = 600;
   const {canvas, ctx} = makeCanvas(W, H);
@@ -534,9 +552,16 @@ function renderSidebar(img: HTMLImageElement, poem: string, palette: CardPalette
   drawHeader(ctx, rightX + 40, 50, palette, 1.2);
 
   // 詩文居中
-  const fitted = fitPoemLines(ctx, poem, rightW - 120, 350, 44, 24, 1.5);
-  const startY = 120 + (350 - fitted.totalHeight) / 2;
+  const fitted = fitPoemLines(ctx, poem, rightW - 120, author ? 310 : 350, 44, 24, 1.5);
+  const startY = 120 + ((author ? 310 : 350) - fitted.totalHeight) / 2;
   drawPoemLines(ctx, fitted.lines, rightCx, startY, fitted.fontSize, fitted.lineHeight, palette, {strokeWidth: 0});
+  if (author) {
+    ctx.fillStyle = palette.gold;
+    ctx.font = `500 20px ${SERIF_STACK}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(`— ${author} —`, rightCx, Math.min(H - 96, startY + fitted.totalHeight + 30));
+  }
 
   // 分隔線 + footer
   drawDivider(ctx, rightX + 60, W - 60, H - 60, palette);
@@ -555,7 +580,7 @@ function renderSidebar(img: HTMLImageElement, poem: string, palette: CardPalette
 // ────────────────────────────────────────────────────────────────────
 // 3) story — 1080×1920 IG Story（上圖下詩）
 // ────────────────────────────────────────────────────────────────────
-function renderStory(img: HTMLImageElement, poem: string, palette: CardPalette): string {
+function renderStory(img: HTMLImageElement, poem: string, palette: CardPalette, author = ''): string {
   const W = 1080;
   const H = 1920;
   const {canvas, ctx} = makeCanvas(W, H);
@@ -585,10 +610,17 @@ function renderStory(img: HTMLImageElement, poem: string, palette: CardPalette):
 
   // 詩文
   const poemAreaTop = photoH + 70;
-  const poemAreaHeight = H - poemAreaTop - 280;
+  const poemAreaHeight = H - poemAreaTop - (author ? 330 : 280);
   const fitted = fitPoemLines(ctx, poem, W - 160, poemAreaHeight, 66, 32, 1.5);
   const startY = poemAreaTop + (poemAreaHeight - fitted.totalHeight) / 2;
   drawPoemLines(ctx, fitted.lines, W / 2, startY, fitted.fontSize, fitted.lineHeight, palette);
+  if (author) {
+    ctx.fillStyle = palette.gold;
+    ctx.font = `500 32px ${SERIF_STACK}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(`— ${author} —`, W / 2, Math.min(H - 220, startY + fitted.totalHeight + 48));
+  }
 
   // 分隔線
   drawDivider(ctx, 240, W - 240, H - 160, palette);
@@ -612,7 +644,7 @@ function renderStory(img: HTMLImageElement, poem: string, palette: CardPalette):
 // ────────────────────────────────────────────────────────────────────
 // 4) wallpaper — 1920×1080 桌布（全圖背景 + 半透明面板）
 // ────────────────────────────────────────────────────────────────────
-function renderWallpaper(img: HTMLImageElement, poem: string, palette: CardPalette): string {
+function renderWallpaper(img: HTMLImageElement, poem: string, palette: CardPalette, author = ''): string {
   const W = 1920;
   const H = 1080;
   const {canvas, ctx} = makeCanvas(W, H);
@@ -629,7 +661,8 @@ function renderWallpaper(img: HTMLImageElement, poem: string, palette: CardPalet
   const panelW = 820;
   const maxTextWidth = panelW - padX * 2 - 80;
   const fitted = fitPoemLines(ctx, poem, maxTextWidth, 180, 40, 24, 1.45);
-  const panelH = Math.max(260, fitted.totalHeight + padY * 2 + 70);
+  const authorExtra = author ? 44 : 0;
+  const panelH = Math.max(260, fitted.totalHeight + padY * 2 + 70 + authorExtra);
   const panelX = W - panelW - 90;
   const panelY = H - panelH - 90;
 
@@ -645,7 +678,7 @@ function renderWallpaper(img: HTMLImageElement, poem: string, palette: CardPalet
   drawHeader(ctx, panelX + padX, panelY + 40, palette, 1.1);
 
   // 詩文
-  const startY = panelY + 84 + (panelH - 134 - fitted.totalHeight) / 2;
+  const startY = panelY + 84 + (panelH - 134 - authorExtra - fitted.totalHeight) / 2;
   drawPoemLines(
     ctx,
     fitted.lines,
@@ -656,6 +689,13 @@ function renderWallpaper(img: HTMLImageElement, poem: string, palette: CardPalet
     palette,
     {strokeWidth: 0},
   );
+  if (author) {
+    ctx.fillStyle = palette.gold;
+    ctx.font = `500 22px ${SERIF_STACK}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(`— ${author} —`, panelX + panelW / 2 - 20, panelY + panelH - 42);
+  }
 
   // 印章右下角面板內
   drawSeal(ctx, panelX + panelW - 44, panelY + panelH - 44, palette, 50);
@@ -671,6 +711,7 @@ function renderSquare(
   poem: string,
   palette: CardPalette,
   size: number,
+  author = '',
 ): string {
   const W = size;
   const H = size;
@@ -699,14 +740,19 @@ function renderSquare(
   drawHeader(ctx, 36, 44, palette, 1.2);
   ctx.restore();
 
-  // 詩文
-  const lines = poemLines(poem);
-  const fontSize = lines.length > 6 ? 32 : 42;
-  const lineHeight = fontSize * 1.6;
-  const totalH = lines.length * lineHeight;
-  const poemArea = H - photoH - 80;
-  const startY = photoH + (poemArea - totalH) / 2;
-  drawPoemLines(ctx, lines, W / 2, startY, fontSize, lineHeight, palette);
+  // 詩文（自動縮放與換行，避免長句超出邊界）
+  const poemArea = H - photoH - (author ? 124 : 88);
+  const fitted = fitPoemLines(ctx, poem, W - 140, poemArea, 44, 24, 1.52);
+  const startY = photoH + 12 + (poemArea - fitted.totalHeight) / 2;
+  drawPoemLines(ctx, fitted.lines, W / 2, startY, fitted.fontSize, fitted.lineHeight, palette);
+
+  if (author) {
+    ctx.fillStyle = palette.gold;
+    ctx.font = `500 22px ${SERIF_STACK}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(`— ${author} —`, W / 2, H - 74);
+  }
 
   // footer
   ctx.fillStyle = palette.gold;
@@ -724,7 +770,7 @@ function renderSquare(
 // ────────────────────────────────────────────────────────────────────
 // 7) postcard — 1500×2100 (5×7) 紙本明信片風（直立）
 // ────────────────────────────────────────────────────────────────────
-function renderPostcard(img: HTMLImageElement, poem: string, palette: CardPalette): string {
+function renderPostcard(img: HTMLImageElement, poem: string, palette: CardPalette, author = ''): string {
   const W = 1500;
   const H = 2100;
   const {canvas, ctx} = makeCanvas(W, H);
@@ -800,8 +846,15 @@ function renderPostcard(img: HTMLImageElement, poem: string, palette: CardPalett
 
   // 詩文
   const poemTopY = photoY + photoH + 130;
-  const fitted = fitPoemLines(ctx, poem, innerW - 180, 470, 58, 30, 1.6);
+  const fitted = fitPoemLines(ctx, poem, innerW - 180, author ? 410 : 470, 58, 30, 1.6);
   drawPoemLines(ctx, fitted.lines, innerCx, poemTopY, fitted.fontSize, fitted.lineHeight, palette);
+  if (author) {
+    ctx.fillStyle = palette.gold;
+    ctx.font = `500 32px ${SERIF_STACK}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(`— ${author} —`, innerCx, Math.min(H - margin - 170, poemTopY + fitted.totalHeight + 48));
+  }
 
   // 朱印 / 月印 — 詩文右下角
   drawSeal(ctx, innerRight - 80, H - margin - 220, palette, 110);

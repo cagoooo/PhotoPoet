@@ -292,6 +292,7 @@ export default function WallPage() {
                   <br />
                   <Link
                     href="/"
+                    prefetch={false}
                     style={{
                       color: t.gold,
                       textDecoration: 'none',
@@ -363,8 +364,15 @@ function WallCard({
   copied: boolean;
   onCopy: () => void;
 }) {
+  const [expanded, setExpanded] = useState(false);
   const palette = poem.style ? STYLE_PALETTE[poem.style] || '#2a3148' : '#2a3148';
-  const lines = poem.poem.split('\n').slice(0, 4);
+  const allLines = poem.poem
+    .replace(/\\r\\n|\\n|\\r/g, '\n')
+    .split('\n')
+    .map(l => l.trim())
+    .filter(Boolean);
+  const isLong = allLines.length > 4;
+  const visibleLines = isLong && !expanded ? allLines.slice(0, 4) : allLines;
   const styleLabel = poem.style ? STYLE_LABEL[poem.style] || poem.style : '詩';
   return (
     <div
@@ -419,8 +427,27 @@ function WallCard({
             whiteSpace: 'pre-wrap',
           }}
         >
-          {lines.join('\n')}
+          {visibleLines.join('\n')}
         </div>
+        {isLong && (
+          <button
+            type="button"
+            onClick={() => setExpanded(v => !v)}
+            style={{
+              marginTop: 6,
+              background: 'transparent',
+              border: 0,
+              padding: 0,
+              color: CARD_GOLD,
+              fontFamily: t.serif,
+              fontSize: fz(11),
+              letterSpacing: 1,
+              cursor: 'pointer',
+            }}
+          >
+            {expanded ? '收合 ▴' : `展開全文（共 ${allLines.length} 行）▾`}
+          </button>
+        )}
       </div>
       <div
         style={{

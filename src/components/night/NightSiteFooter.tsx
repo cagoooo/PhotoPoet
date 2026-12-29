@@ -8,6 +8,7 @@ import {useEffect, useState} from 'react';
 import Link from 'next/link';
 import {nightTokens as t, fz} from './atoms';
 import {FooterBobaNote} from './NightBobaSupport';
+import {ShareLinkButton} from '@/components/ShareLinkButton';
 import {isStatsEnabled, setStatsEnabled} from '@/lib/usage-stats';
 
 const TEACHER_PAGE = 'https://cagoooo.github.io/Akai/'; // 阿凱老師教育科技創新專區
@@ -60,6 +61,7 @@ export function NightSiteFooter({hideBoba = false}: {hideBoba?: boolean}) {
         <span style={{color: t.inkFaint}}> · 桃園市石門國小 · </span>
         <Link
           href="/wall"
+          prefetch={false}
           style={{
             color: t.inkSoft,
             textDecoration: 'none',
@@ -67,6 +69,8 @@ export function NightSiteFooter({hideBoba = false}: {hideBoba?: boolean}) {
         >
           詩牆
         </Link>
+        <span style={{color: t.inkFaint}}> · </span>
+        <ShareLinkButton variant="footer" />
         <span style={{color: t.inkFaint}}> · </span>
         <a
           href={GITHUB_URL}
