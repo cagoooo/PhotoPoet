@@ -3,6 +3,7 @@
 import {useEffect, useRef, useState} from 'react';
 import {useTheme} from '@/components/night/ThemeProvider';
 import {decideTurnstileErrorAction, isAutomatedBrowser} from '@/lib/turnstile-policy';
+import {createWidgetHost, disposeWidgetHost} from '@/lib/turnstile-widget-host';
 import {reportClientErrorToBackend, trackStat, trackStatFail} from '@/lib/usage-stats';
 
 declare global {
@@ -62,6 +63,7 @@ export function TurnstileGate({onToken, resetSignal, ready = true}: TurnstileGat
 
     let cancelled = false;
     let pollId: ReturnType<typeof setInterval> | null = null;
+    let host: HTMLElement | null = null;
     const mountTime = Date.now();
     autoRetryCountRef.current = 0;
     setStatusMsg(null);
@@ -78,7 +80,8 @@ export function TurnstileGate({onToken, resetSignal, ready = true}: TurnstileGat
       if (cancelled || !containerRef.current || !window.turnstile) return false;
       if (widgetIdRef.current) return true;
       try {
-        widgetIdRef.current = window.turnstile.render(containerRef.current, {
+        host = createWidgetHost(containerRef.current);
+        widgetIdRef.current = window.turnstile.render(host, {
           sitekey: SITE_KEY,
           theme: theme === 'light' ? 'light' : 'dark',
           size: 'flexible',
@@ -186,17 +189,8 @@ export function TurnstileGate({onToken, resetSignal, ready = true}: TurnstileGat
       if (pollId) clearInterval(pollId);
       const id = widgetIdRef.current;
       widgetIdRef.current = null;
-      if (id) {
-        onTokenRef.current('');
-        if (window.turnstile) {
-          // 延後一個 tick 移除，避免觸發 Turnstile 內部的 Nothing to reset 例外
-          setTimeout(() => {
-            try {
-              window.turnstile?.remove(id);
-            } catch {}
-          }, 0);
-        }
-      }
+      if (id) onTokenRef.current('');
+      if (host) disposeWidgetHost(host, id, () => window.turnstile);
     };
   }, [ready, theme, remountKey]);
 
