@@ -52,14 +52,52 @@ const OG_IMAGE = `${SITE_URL}/og.png?v=${ASSET_VER}`;
 // 301 規範化對齊，否則 FB 會看到 redirect chain 卡住舊 cache。
 const CANONICAL_URL = `${SITE_URL}/`;
 
+const JSON_LD = {
+  '@context': 'https://schema.org',
+  '@graph': [
+    {
+      '@type': 'WebApplication',
+      '@id': `${CANONICAL_URL}#app`,
+      name: "點亮詩意 Pro（PhotoPoet Pro）｜AI 照片寫詩與免費早安長輩圖產生器｜阿凱老師",
+      description: "上傳照片或輸入圖片網址，AI 自動創作 6 種繁體中文詩風與早安問候語，一鍵排版下載早安長輩圖與詩詞圖卡，支援雲端歷史與詩文牆。",
+      url: CANONICAL_URL,
+      image: OG_IMAGE,
+      inLanguage: 'zh-Hant-TW',
+      isAccessibleForFree: true,
+      author: {"@type":"Person","name":"阿凱老師","url":"https://cagoooo.github.io/Akai/","affiliation":{"@type":"EducationalOrganization","name":"桃園市龍潭區石門國民小學","alternateName":"Shih Men Elementary School","url":"https://www.smes.tyc.edu.tw/"}},
+      audience: {'@type': 'EducationalAudience', educationalRole: 'teacher, student, parent'},
+      applicationCategory: 'EducationalApplication',
+      operatingSystem: 'Web',
+      offers: {'@type': 'Offer', price: '0', priceCurrency: 'TWD'},
+      codeRepository: 'https://github.com/cagoooo/PhotoPoet',
+      subjectOf: [
+        {'@type': 'Article', url: 'https://cagoooo.github.io/Akai/blog/poet-14-elder-greeting-image/'},
+        {'@type': 'WebPage', url: 'https://cagoooo.github.io/Akai/tool/14/'},
+      ],
+    },
+    {
+      '@type': 'FAQPage',
+      '@id': `${CANONICAL_URL}#faq`,
+      mainEntity: [{"@type":"Question","name":"點亮詩意 Pro 可以製作哪幾種風格的詩詞與早安圖？","acceptedAnswer":{"@type":"Answer","text":"支援現代詩、七言絕句、五言絕句、俳句、台語白話與早安問候語共 6 種繁體中文風格，並提供多種圖卡排版下載。"}},{"@type":"Question","name":"需要安裝 App 嗎？手機拍完照就能直接做早安長輩圖嗎？","acceptedAnswer":{"@type":"Answer","text":"不需要安裝 App，手機與電腦打開瀏覽器登入 Google 帳號即可上傳照片寫詩並下載圖卡，直接分享給親友或傳到 LINE。"}},{"@type":"Question","name":"如果每天免費額度用完了，想寫更多張早安圖怎麼辦？","acceptedAnswer":{"@type":"Answer","text":"可搭配姊妹工具 #148「點亮詩意 Gemini 技能包」（https://cagoooo.github.io/photopoet-skill/ ），把同樣的寫詩技能匯入自己的 Gemini 帳號繼續免費創作並用免費排版工具出圖。"}}],
+    },
+    {
+      '@type': 'BreadcrumbList',
+      itemListElement: [
+        {'@type': 'ListItem', position: 1, name: '阿凱老師教育科技創新專區', item: 'https://cagoooo.github.io/Akai/'},
+        {'@type': 'ListItem', position: 2, name: "點亮詩意 Pro（PhotoPoet Pro）｜AI 照片寫詩與免費早安長輩圖產生器｜阿凱老師", item: CANONICAL_URL},
+      ],
+    },
+  ],
+};
+
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
   title: '點亮詩意 Pro · PhotoPoet Pro（早安長輩圖產生器）',
   description: '上傳照片，AI 為你寫一首繁體中文詩，一鍵產出超實用長輩圖。Pro 版升級：6 種詩風、雲端歷史、社群詩文牆。',
   applicationName: 'PhotoPoet Pro',
-  authors: [{name: '阿凱老師', url: 'https://github.com/cagoooo'}],
+  authors: [{name: '阿凱老師（桃園市龍潭區石門國民小學）', url: 'https://cagoooo.github.io/Akai/'}],
   keywords: ['PhotoPoet', '點亮詩意', '長輩圖', '繁體中文詩', 'Gemini', '早安圖', 'AI 生詩'],
-  alternates: {canonical: CANONICAL_URL},
+  alternates: {canonical: CANONICAL_URL, languages: {'zh-TW': CANONICAL_URL}},
   openGraph: {
     type: 'website',
     locale: 'zh_TW',
@@ -197,6 +235,7 @@ export default function RootLayout({
             __html: `(function(){try{var T=14,K='akai_beacon_'+T+'_sent';if(sessionStorage.getItem(K))return;var SK='akai_beacon_sid',s=sessionStorage.getItem(SK);if(!s){s='poet-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,8);sessionStorage.setItem(SK,s);}var d=window.innerWidth<768?'mobile':(window.innerWidth<1024?'tablet':'desktop');var u='https://asia-east1-akai-e693f.cloudfunctions.net/beaconToolClick?toolId='+T+'&referrer='+encodeURIComponent(document.referrer||'')+'&device='+d+'&sessionId='+encodeURIComponent(s);new Image().src=u;sessionStorage.setItem(K,'1');}catch(e){}})();`,
           }}
         />
+        <script type="application/ld+json" dangerouslySetInnerHTML={{__html: JSON.stringify(JSON_LD)}} />
       </head>
       <body className={`${geistSans.variable} ${geistMono.variable} ${notoSansTC.variable} ${notoSerifTC.variable} ${cormorantGaramond.variable} antialiased`}>
         <ThemeProvider>

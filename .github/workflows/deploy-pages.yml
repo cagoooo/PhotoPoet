@@ -64,6 +64,9 @@ jobs:
       - name: Add SPA fallback (404.html copy of index.html)
         run: cp out/index.html out/404.html
 
+      - name: Align GitHub Pages sitemap.xml URL
+        run: sed -i 's|https://photopoet-ha364.web.app/|https://cagoooo.github.io/PhotoPoet/|g' out/sitemap.xml
+
       - name: Add .nojekyll so GitHub Pages serves _next/* files
         run: touch out/.nojekyll
 
